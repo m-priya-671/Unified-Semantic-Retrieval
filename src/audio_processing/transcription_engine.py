@@ -7,6 +7,8 @@ from src.audio_processing.base import BaseTranscriptionEngine, TranscriptionResu
 from src.config.settings import MODELS_DIR, WHISPER_MODEL_NAME
 from src.utils.logger import logger
 
+_WHISPER_SINGLETONS = {}
+
 class FasterWhisperEngine(BaseTranscriptionEngine):
     """Faster-Whisper engine for fast local offline transcription on CPU/GPU."""
     
@@ -22,19 +24,27 @@ class FasterWhisperEngine(BaseTranscriptionEngine):
         self.model_dir = MODELS_DIR / "faster_whisper"
         os.makedirs(self.model_dir, exist_ok=True)
         
-        logger.info(f"Loading local Faster-Whisper model ({size}) from cache dir: {self.model_dir}")
-        start_time = time.time()
-        
-        # Load Faster-Whisper model. Uses CPU and INT8 quantization by default.
-        self.model = WhisperModel(
-            model_size_or_path=size,
-            device="cpu",
-            compute_type="int8",
-            download_root=str(self.model_dir),
-            cpu_threads=cpu_threads
-        )
+        cache_key = (size, cpu_threads)
+        if cache_key in _WHISPER_SINGLETONS:
+            logger.info(f"Reusing cached singleton Faster-Whisper model ({size})")
+            self.model = _WHISPER_SINGLETONS[cache_key]
+        else:
+            logger.info(f"Loading local Faster-Whisper model ({size}, local_files_only=True) from cache dir: {self.model_dir}")
+            start_time = time.time()
+            
+            # Load Faster-Whisper model. Uses CPU and INT8 quantization by default.
+            self.model = WhisperModel(
+                model_size_or_path=size,
+                device="cpu",
+                compute_type="int8",
+                download_root=str(self.model_dir),
+                cpu_threads=cpu_threads,
+                local_files_only=True
+            )
+            _WHISPER_SINGLETONS[cache_key] = self.model
+            logger.info(f"Faster-Whisper engine loaded successfully in {time.time() - start_time:.2f}s.")
+            
         self.model_size = size
-        logger.info(f"Faster-Whisper engine loaded successfully in {time.time() - start_time:.2f}s.")
 
     def transcribe(self, audio: Union[str, np.ndarray]) -> TranscriptionResult:
         """Transcribes an audio file or preprocessed audio waveform numpy array.

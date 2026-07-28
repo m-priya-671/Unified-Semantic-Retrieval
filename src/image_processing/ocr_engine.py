@@ -7,6 +7,8 @@ from src.image_processing.base import BaseOCREngine, OCRResult
 from src.config.settings import OCR_USE_GPU, OCR_EASYOCR_MODEL_DIR
 from src.utils.logger import logger
 
+_EASYOCR_READER_SINGLETON = None
+
 class EasyOCREngine(BaseOCREngine):
     """OCR Engine using EasyOCR as the primary extraction tool."""
     
@@ -17,6 +19,11 @@ class EasyOCREngine(BaseOCREngine):
 
     def _init_reader(self):
         """Initializes the EasyOCR reader lazily to save startup resources."""
+        global _EASYOCR_READER_SINGLETON
+        if _EASYOCR_READER_SINGLETON is not None:
+            self.reader = _EASYOCR_READER_SINGLETON
+            return
+
         if self.reader is None:
             logger.info("Monkey-patching EasyOCR Tamil config to resolve size mismatch bug...")
             try:
@@ -33,15 +40,16 @@ class EasyOCREngine(BaseOCREngine):
             except Exception as e:
                 logger.warning(f"Failed to apply EasyOCR Tamil patch: {e}")
 
-            logger.info(f"Initializing EasyOCR Reader (gpu={self.gpu}, cache_dir={self.model_dir})...")
+            logger.info(f"Initializing EasyOCR Reader (gpu={self.gpu}, cache_dir={self.model_dir}, download_enabled=False)...")
             import easyocr
-            # We initialize EasyOCR for both English and Tamil
+            # We initialize EasyOCR for both English and Tamil with download_enabled=False for 100% offline execution
             self.reader = easyocr.Reader(
                 lang_list=["en", "ta"],
                 gpu=self.gpu,
                 model_storage_directory=self.model_dir,
-                download_enabled=True
+                download_enabled=False
             )
+            _EASYOCR_READER_SINGLETON = self.reader
             logger.info("EasyOCR Reader successfully initialized.")
 
     def extract_text(self, image_path: str, lang: str = "eng+tam") -> OCRResult:

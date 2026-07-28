@@ -45,5 +45,10 @@ models/embeddings/
 Thumbs.db
 .DS_Store
 
+# Documentation & Temporary Scratch
+docs/
+scratch/
+reports/
+
 # Environment variables
 .env

@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import fitz  # PyMuPDF
 import docx
 from typing import List
@@ -20,13 +21,14 @@ class PDFParser(BaseParser):
         documents = []
         logger.info(f"Starting PDF parsing: {file_path}")
         
-        if not os.path.exists(file_path):
-            error_msg = f"File not found: {file_path}"
+        file_path_str = str(Path(file_path).resolve())
+        if not os.path.exists(file_path_str):
+            error_msg = f"File not found: {file_path_str}"
             logger.error(error_msg)
             raise FileNotFoundError(error_msg)
             
         try:
-            doc = fitz.open(file_path)
+            doc = fitz.open(file_path_str)
             total_pages = len(doc)
             logger.info(f"Opened PDF {os.path.basename(file_path)} with {total_pages} pages.")
             
@@ -34,8 +36,22 @@ class PDFParser(BaseParser):
                 page = doc.load_page(page_num)
                 text = page.get_text()
                 
-                # Clean up multiple whitespaces and trim
-                clean_text = " ".join(text.split()).strip()
+                # Preserve line breaks while stripping individual lines
+                lines = [" ".join(line.split()).strip() for line in text.splitlines()]
+                lines = [l for l in lines if l]
+                
+                # Extract PDF link URIs if available
+                links = page.get_links()
+                if links:
+                    extracted_uris = []
+                    for link in links:
+                        uri = link.get("uri")
+                        if uri and not any(uri in l for l in lines):
+                            extracted_uris.append(f"Link: {uri}")
+                    if extracted_uris:
+                        lines.extend(extracted_uris)
+                        
+                clean_text = "\n".join(lines).strip()
                 
                 if clean_text:
                     metadata = {
@@ -70,13 +86,14 @@ class DocxParser(BaseParser):
         documents = []
         logger.info(f"Starting DOCX parsing: {file_path}")
         
-        if not os.path.exists(file_path):
-            error_msg = f"File not found: {file_path}"
+        file_path_str = str(Path(file_path).resolve())
+        if not os.path.exists(file_path_str):
+            error_msg = f"File not found: {file_path_str}"
             logger.error(error_msg)
             raise FileNotFoundError(error_msg)
             
         try:
-            doc = docx.Document(file_path)
+            doc = docx.Document(file_path_str)
             
             # Helper function to extract text from a table and format it cleanly
             def extract_table_text(table) -> str:

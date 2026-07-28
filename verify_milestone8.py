@@ -94,7 +94,8 @@ def test_no_context_retrieval():
     
     # Retrieval failed (no chunks match threshold)
     ret_res = RetrievalResult(
-        success=False, reason="NO_RELEVANT_CONTEXT", message="No matches",
+        success=False, reason="NO_RELEVANT_CONTEXT",
+        message="No relevant information matching your query was found in the indexed documents. Please upload documents related to this topic.",
         query="Out of scope query", language="en", language_confidence=1.0,
         retrieved_chunks=[], combined_context="", total_chunks=0
     )
@@ -146,7 +147,7 @@ def test_long_context_truncation():
     c1 = RetrievalChunk(
         chunk_id="c1", document_id="doc1", source_file="c1.pdf",
         source_reference="Page 1", similarity_score=0.90, confidence="High",
-        chunk_text="A" * 3000
+        chunk_text="A" * 2000
     )
     c2 = RetrievalChunk(
         chunk_id="c2", document_id="doc1", source_file="c2.pdf",

@@ -1,5 +1,28 @@
 import os
+import sys
 from pathlib import Path
+
+# Disable tqdm / transformers progress bars to prevent Windows [Errno 22] Invalid argument on sys.stderr.flush()
+os.environ["TQDM_DISABLE"] = "1"
+os.environ["TRANSFORMERS_NO_ADVISORY_WARNINGS"] = "1"
+os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
+os.environ["HF_DATASETS_OFFLINE"] = "1"
+
+# Protect sys.stdout.flush() and sys.stderr.flush() against Windows closed/redirected handle [Errno 22]
+for _stream_name in ("stdout", "stderr"):
+    _stream = getattr(sys, _stream_name, None)
+    if _stream is not None and hasattr(_stream, "flush"):
+        _orig_flush = _stream.flush
+        def _make_safe_flush(orig_f):
+            def safe_flush():
+                try:
+                    orig_f()
+                except Exception:
+                    pass
+            return safe_flush
+        _stream.flush = _make_safe_flush(_orig_flush)
 
 # Base Paths
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -57,27 +80,35 @@ MAX_QUERY_LENGTH = 500
 DEFAULT_TOP_K = 5
 DEFAULT_SIMILARITY_THRESHOLD = 0.70
 
+# Configurable Hybrid Ranking Weights
+RETRIEVAL_WEIGHTS = {
+    "embedding": 0.55,
+    "keyword": 0.20,
+    "entity": 0.15,
+    "document": 0.10
+}
+
 # LLM Configs
 LLM_MODEL_NAME = "phi3:mini"
 PROMPT_VERSION = "1.0"
 MAX_CONTEXT_CHARACTERS = 4000
 
 # Ollama Runtime Settings
-LLM_RUNTIME_MODE = "auto"  # "auto", "gpu", "cpu"
+LLM_RUNTIME_MODE = "cpu"  # "auto", "gpu", "cpu"
 LLM_RUNTIME_PROFILE = "BALANCED"  # "LOW_MEMORY", "BALANCED", "QUALITY"
-AUTO_CPU_FALLBACK = False
+AUTO_CPU_FALLBACK = True
 
 OLLAMA_PROFILES = {
     "LOW_MEMORY": {
-        "num_ctx": 512,
+        "num_ctx": 2048,
         "num_predict": 200
     },
     "BALANCED": {
-        "num_ctx": 1024,
+        "num_ctx": 4096,
         "num_predict": 300
     },
     "QUALITY": {
-        "num_ctx": 2048,
+        "num_ctx": 8192,
         "num_predict": 500
     }
 }

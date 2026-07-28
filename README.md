@@ -1,104 +1,84 @@
-# Offline Multimodal RAG Application
+# Unified Offline Multimodal RAG System
 
-An offline, production-ready Multimodal Retrieval-Augmented Generation (RAG) system running entirely on Windows. This application enables ingestion, parsing, OCR, transcription, and semantic retrieval of heterogeneous documents (PDFs, Word documents, Images, Audios) with zero cloud dependencies, prioritizing complete privacy and local performance.
+An offline, production-ready Multimodal Retrieval-Augmented Generation (RAG) system running entirely on Windows. This application enables ingestion, parsing, OCR, audio transcription, vector indexing, hybrid semantic search, context reranking, and local LLM generation across heterogeneous documents (PDFs, Word documents, Images, Audios) with zero cloud dependencies, prioritizing complete privacy and local performance.
 
 ---
 
 ## 🚀 Features
 
-### Milestone 1: Core Document Ingestion
-- **PDF Page-by-Page Parser**: Custom text extraction utilizing PyMuPDF.
-- **DOCX Block Parser**: Structured paragraph and table parser utilizing python-docx.
-- **Robust Storage**: Automated local file system organization under `data/uploads/`.
-- **Premium UI Dashboard**: Streamlit interface displaying file metrics, dynamic progress indicators, and text preview zones.
-
-### Milestone 2: Multimodal Image & OCR Parser
-- **OCR Engine Coordinator (`ocr_manager.py`)**: Selects and routes images to EasyOCR or Tesseract.
-- **Image Preprocessor Pipeline**: Corrects contrast (CLAHE), grayscale conversion, noise reduction, thresholding, and auto-rotation (using Tesseract OSD).
-- **Tamil & Multilingual Support**: Monkey-patched characters dictionary for EasyOCR Tamil engine compatibility.
-- **Detailed Bounding Box & Coordinates View**: Renders segments and bounding boxes inside interactive DataFrames.
-
----
-
-## 🛠️ Technologies Used
-
-- **Framework**: Python 3.12, Streamlit
-- **Document Extractors**: PyMuPDF, python-docx
-- **Computer Vision & OCR**: EasyOCR, pytesseract (Tesseract OCR), OpenCV, Pillow
-- **Deep Learning Execution**: PyTorch (CPU mode by default)
-- **Log Management**: Standard library Logger with custom file rotating output.
+- **Multimodal Document Ingestion**: Ingests PDFs, DOCX, TXT, Images (PNG/JPG/WEBP), and Audio files (MP3/WAV/M4A).
+- **OCR Engine Coordinator**: Routes images and scanned PDFs through Tesseract OCR and EasyOCR with automatic image preprocessing (CLAHE contrast correction, noise reduction, auto-rotation).
+- **Audio Transcription Pipeline**: Local Whisper transcription for audio files.
+- **Hierarchical Text Chunking**: Semantic sentence splitter (`500` char target chunk size, `100` char overlap) with document owner and page reference preservation.
+- **FAISS Vector Index & SQLite Metadata**: Local vector search index (`IndexFlatIP`) backed by SQLite metadata storage.
+- **Multi-Signal Hybrid Ranking**: Combines MiniLM embedding cosine similarity (`0.40`), keyword BM25 frequency (`0.20`), section relevance (`0.20`), and document ownership score (`0.20`) with cross-document contamination filtering.
+- **Local LLM Integration**: Grounded generation using Ollama (`phi3:mini` or `llama3`) running locally.
+- **Intent-Aware Structured Prompts**: Specialized prompt templates for Fact Lookups (Phone, Email, CGPA), Bulleted Lists (Projects, Skills, Certifications), Balanced 6-Section Summaries, and 9-Category Markdown Comparison Tables.
+- **Source Attribution & Anti-Hallucination**: Grouped and deduplicated source citations (`Resume.pdf (Page 1)`) with strict proper noun grounding validation.
+- **Developer Mode Telemetry**: Real-time pipeline stage telemetry displaying stage reached, fallback trigger stage, fallback reason, intent, thresholding, prompt budgeting, and full final retrieval ranking tables.
 
 ---
 
-## 🏗️ Project Architecture
+## 🛠️ Technology Stack
 
-```
-                       [ Streamlit UI App (app.py) ]
-                                     │
-                        [ Ingestion / Parser Layer ]
-                                     │
-             ┌───────────────────────┼───────────────────────┐
-             ▼                       ▼                       ▼
-       [ PDF Parser ]         [ DOCX Parser ]        [ Image Processor ]
-        (PyMuPDF)              (python-docx)                 │
-                                                             ▼
-                                                    [ OCR Manager Router ]
-                                                             │
-                                                   ┌─────────┴─────────┐
-                                                   ▼                   ▼
-                                              [ EasyOCR ]        [ Tesseract ]
-```
+- **UI Dashboard**: Streamlit, Custom Vanilla CSS
+- **Vector Search & Storage**: FAISS (`faiss-cpu`), SQLite
+- **Embedding Model**: `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (Local PyTorch)
+- **Local LLM Engine**: Ollama (`phi3:mini` / `llama3.2`)
+- **Document Extractor**: PyMuPDF (`fitz`), `python-docx`
+- **OCR & Computer Vision**: Tesseract OCR (`pytesseract`), EasyOCR, OpenCV, Pillow
+- **Audio Processing**: OpenAI Whisper (`whisper`)
+- **System OS**: Windows 11 (100% Offline Capable)
 
 ---
 
-## 📁 Folder Structure
+## 📁 Project Architecture
 
 ```
-Offline-RAG/
-├── config/
-│   └── settings.py          # Unified system and parser size configurations
-├── data/
-│   ├── database/            # SQLite storage (preserved by .gitkeep)
-│   ├── indices/             # FAISS indexes (preserved by .gitkeep)
-│   └── uploads/             # User uploaded files (preserved by .gitkeep)
-├── docs/
-│   └── verify_ui.md         # UI verification and manual checklist guides
-├── logs/
-│   └── app.log              # Local application error and trace logs (ignored)
-├── models/
-│   └── easyocr/             # Cached model weights (ignored)
-├── src/
-│   ├── config/
-│   │   └── settings.py      # Base configurations
-│   ├── image_processing/    # Validator, Preprocessor, OCR engines, Managers
-│   ├── ingestion/           # PDF and Word parser subclasses
-│   └── utils/               # File handlers and loggers
-├── app.py                   # Main Streamlit web dashboard
-├── upload_helper.py         # Playwright CDP automation script
-├── verify_milestone1.py     # Milestone 1 automated tests
-└── verify_milestone2.py     # Milestone 2 automated tests (OCR and boundaries)
+                                [ Streamlit Dashboard (app.py) ]
+                                                │
+                                  ┌─────────────┴─────────────┐
+                                  ▼                           ▼
+                        [ Ingestion Pipeline ]     [ Semantic Search & LLM ]
+                                  │                           │
+                    ┌─────────────┼─────────────┐             ├── Intent Classification & Query Parsing
+                    ▼             ▼             ▼             ├── FAISS Vector Search & Metadata Store
+               [ Document ]   [ Image OCR ]  [ Audio ]        ├── Hybrid Ranking & Contamination Filter
+               (PDF/DOCX)      (Tesseract)   (Whisper)        ├── Context Builder & Sentence Dedup
+                                                              ├── Prompt Builder & Budgeting
+                                                              ├── Ollama Local LLM Inference
+                                                              └── Response Validator & Attribution
 ```
 
 ---
 
-## ⚙️ Installation
+## ⚙️ Installation & Setup
+
+### Minimum Requirements
+
+• Windows 10/11
+• Python 3.12
+• 8 GB RAM (16 GB recommended)
+• 10 GB free storage
+• Ollama installed
+• Tesseract OCR installed
 
 ### Prerequisites
-1. Install **Python 3.12** on Windows.
-2. Install **Tesseract OCR** on Windows and ensure `tesseract.exe` is added to your system's PATH.
+1. **Python 3.12** on Windows.
+2. **Tesseract OCR** installed on Windows with `tesseract.exe` in system `PATH`.
+3. **Ollama for Windows** installed with `phi3:mini` model downloaded (`ollama pull phi3:mini`).
 
 ### Setup Instructions
-1. Clone the repository locally:
-   ```bash
-   git clone https://github.com/your-username/Offline-RAG.git
-   cd Offline-RAG
-   ```
-2. Create and activate a virtual environment:
+1. Clone repository:
    ```powershell
-   python -m venv venv
+   git clone https://github.com/rupeshkumar006/Unified-Multi-Retrieval-System.git
+   cd Unified-Multi-Retrieval-System
+   ```
+2. Activate virtual environment:
+   ```powershell
    .\venv\Scripts\Activate.ps1
    ```
-3. Install the dependencies listed in `requirements.txt`:
+3. Install dependencies:
    ```powershell
    pip install -r requirements.txt
    ```
@@ -107,33 +87,29 @@ Offline-RAG/
 
 ## 🖥️ Running the Application
 
-Start the Streamlit application server:
-```powershell
-.\venv\Scripts\streamlit run app.py
-```
-Open your browser and navigate to `http://localhost:8501`.
+1. Ensure Ollama service is active:
+   ```powershell
+   ollama serve
+   ```
+2. Launch Streamlit app:
+   ```powershell
+   .\venv\Scripts\streamlit run app.py
+   ```
+3. Open browser at `http://localhost:8501`.
 
 ---
 
-## 📊 Roadmap (Milestones 1–8)
+## 🔧 Developer Mode
 
-- [x] **Milestone 1**: Core Ingestion (PDF & DOCX parsing, Streamlit UI)
-- [x] **Milestone 2**: Image Processing & OCR (EasyOCR/Tesseract routing, preprocessing pipeline)
-- [x] **Milestone 3**: Audio Ingestion & Transcription (Whisper integration)
-- [x] **Milestone 4**: Text Chunking Strategy (Semantic and hierarchical text splitter)
-- [x] **Milestone 5**: Embeddings & Vector Stores (Local sentence-transformers)
-- [ ] **Milestone 6**: FAISS Index Construction & Search
-- [ ] **Milestone 7**: Context Retrieval Pipeline & Reranking
-- [ ] **Milestone 8**: Local LLM Integration (Ollama local inference)
-
----
-
-## 📷 Screenshots
-
-*Placeholder for dashboard screenshots*
+Toggle **Developer Mode** in the Streamlit sidebar to view comprehensive pipeline telemetry:
+- **Pipeline Stage Reached**: Stage where execution completed or fallback triggered.
+- **Fallback Trigger Stage & Reason**: Precise diagnostic reason if fallback occurs.
+- **Intent & Retrieval Analysis**: Detected intent, candidate entities, document owners, similarity scores, and similarity thresholds.
+- **Final Retrieval Ranking Table**: Interactive table showing Rank #, Source File, Chunk ID, Hybrid Score, Embedding Score, Entity Boost, and Document Score.
+- **Response Validation**: Grounding check decision, unsupported proper noun count, and semantic overlap score.
 
 ---
 
 ## 📄 License
 
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License.

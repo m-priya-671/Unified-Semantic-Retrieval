@@ -11,6 +11,13 @@ class RetrievalChunk:
     similarity_score: float
     confidence: str
     chunk_text: str
+    document_owner: str = ""
+    entities_detected: List[str] = field(default_factory=list)
+    hybrid_score: float = 0.0
+    embedding_score: float = 0.0
+    keyword_score: float = 0.0
+    entity_score: float = 0.0
+    document_score: float = 0.0
 
 @dataclass
 class RetrievalResult:

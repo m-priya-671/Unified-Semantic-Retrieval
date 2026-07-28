@@ -95,6 +95,10 @@ class IndexManager:
             
             for idx, chunk in enumerate(chunks):
                 faiss_id = start_id + idx
+                owner = chunk.metadata.get("document_owner", "Unknown")
+                entities = chunk.metadata.get("entities_detected", [])
+                entities_str = ",".join(entities) if isinstance(entities, list) else str(entities)
+                
                 self.metadata_store.add_chunk_metadata_tx(
                     cursor=cursor,
                     faiss_id=faiss_id,
@@ -103,7 +107,9 @@ class IndexManager:
                     source_file=source_file,
                     source_reference=chunk.metadata.get("source_reference", "N/A"),
                     chunk_text=chunk.text,
-                    embedding_model=self.model_name
+                    embedding_model=self.model_name,
+                    document_owner=owner,
+                    entities_detected=entities_str
                 )
                 
             # Insert document index status logs

@@ -1,7 +1,25 @@
 import os
+import sys
+
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
 os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["TQDM_DISABLE"] = "1"
+os.environ["TRANSFORMERS_NO_ADVISORY_WARNINGS"] = "1"
+os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+
+for _stream_name in ("stdout", "stderr"):
+    _stream = getattr(sys, _stream_name, None)
+    if _stream is not None and hasattr(_stream, "flush"):
+        _orig_flush = _stream.flush
+        def _make_safe_flush(orig_f):
+            def safe_flush():
+                try:
+                    orig_f()
+                except Exception:
+                    pass
+            return safe_flush
+        _stream.flush = _make_safe_flush(_orig_flush)
 
 import streamlit as st
 import time
@@ -9,11 +27,29 @@ from pathlib import Path
 from src.config.settings import (
     UPLOAD_DIR, UPLOAD_LIMITS, 
     MAX_PDF_SIZE_MB, MAX_DOCX_SIZE_MB, 
-    MAX_IMAGE_SIZE_MB, MAX_AUDIO_SIZE_MB
+    MAX_IMAGE_SIZE_MB, MAX_AUDIO_SIZE_MB,
+    LLM_RUNTIME_MODE, LLM_RUNTIME_PROFILE
 )
 from src.utils.logger import logger
 from src.utils.file_manager import FileManager
 from src.ingestion.parser_factory import ParserFactory
+
+# Streamlit Resource Singletons to prevent re-initialization overhead across reruns
+@st.cache_resource
+def get_cached_index_manager():
+    from src.vector_store import IndexManager
+    return IndexManager()
+
+@st.cache_resource
+def get_cached_llm_manager():
+    from src.llm import LLMManager
+    return LLMManager()
+
+@st.cache_resource
+def get_cached_embedding_manager():
+    from src.embedding import EmbeddingManager
+    return EmbeddingManager()
+
 
 # 1. Page Configuration
 st.set_page_config(
@@ -129,6 +165,35 @@ st.markdown("""
         color: #64748b;
         text-transform: uppercase;
     }
+
+    /* Table text wrapping and markdown table alignment */
+    .stTable, div[data-testid="stTable"] {
+        width: 100% !important;
+        word-break: break-word !important;
+    }
+    .stMarkdown table {
+        width: 100% !important;
+        border-collapse: collapse !important;
+        margin-top: 12px !important;
+        margin-bottom: 12px !important;
+        border-radius: 8px !important;
+        overflow: hidden !important;
+    }
+    .stMarkdown th {
+        background: rgba(99, 102, 241, 0.15) !important;
+        color: #f8fafc !important;
+        padding: 10px 14px !important;
+        border: 1px solid rgba(255, 255, 255, 0.15) !important;
+        text-align: left !important;
+        font-weight: 700 !important;
+    }
+    .stMarkdown td {
+        padding: 9px 14px !important;
+        border: 1px solid rgba(255, 255, 255, 0.08) !important;
+        text-align: left !important;
+        word-break: break-word !important;
+        color: #cbd5e1 !important;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -141,6 +206,8 @@ def get_hardware_recommendation() -> str:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True
         )
         total_mem = int(res.stdout.strip().split("\n")[0])
@@ -213,8 +280,7 @@ with st.sidebar:
     st.markdown("**Offline Mode:** `Ready` 🟢")
     
     st.markdown("---")
-    from src.vector_store import IndexManager
-    idx_manager = IndexManager()
+    idx_manager = get_cached_index_manager()
     index_info = idx_manager.get_index_info()
     
     dev_mode = st.checkbox("🔧 Enable Developer Mode", value=st.session_state.get("dev_mode", False), key="dev_mode")
@@ -316,7 +382,7 @@ with st.sidebar:
                     chunk_size=st.session_state.get("ui_chunk_size", 500),
                     chunk_overlap=st.session_state.get("ui_chunk_overlap", 100)
                 )
-                emb_manager = EmbeddingManager()
+                emb_manager = get_cached_embedding_manager()
                 vectors, updated_chunks = emb_manager.embed_chunks(
                     chunks=chunks,
                     batch_size=st.session_state.get("ui_batch_size", 32)
@@ -390,9 +456,7 @@ with st.sidebar:
     
     # Section 4: AI Pipeline
     st.markdown("### 🧠 AI Pipeline")
-    from src.llm import LLMManager
-    from src.config.settings import LLM_RUNTIME_MODE, LLM_RUNTIME_PROFILE
-    llm_manager = LLMManager()
+    llm_manager = get_cached_llm_manager()
     ollama_running = llm_manager.client.is_server_running()
     if ollama_running:
         if LLM_RUNTIME_MODE == "cpu":
@@ -478,13 +542,16 @@ with tab_ingest:
         key="file_uploader_ingest"
     )
 
+    existing_docs = idx_manager.metadata_store.get_all_documents()
+    existing_filenames = {d["file_name"] for d in existing_docs if d.get("file_name")}
+
     if uploaded_files:
         for uploaded_file in uploaded_files:
             file_name = uploaded_file.name
-            if file_name in st.session_state.parsed_files:
+            if file_name in st.session_state.parsed_files or file_name in existing_filenames:
                 continue
                 
-            file_bytes = uploaded_file.read()
+            file_bytes = uploaded_file.getvalue() if hasattr(uploaded_file, "getvalue") else uploaded_file.read()
             progress_bar = st.progress(0, text=f"Validating {file_name}...")
             
             saved_path, message = FileManager.save_upload(file_name, file_bytes)
@@ -546,6 +613,9 @@ with tab_ingest:
                 st.success(f"Parsed and Indexed **{file_name}** successfully!")
                 st.rerun()
             except Exception as e:
+                import traceback
+                err_tb = traceback.format_exc()
+                logger.error(f"Error parsing {file_name}:\n{err_tb}")
                 st.error(f"Error parsing **{file_name}**: {str(e)}")
             finally:
                 progress_bar.empty()
@@ -747,14 +817,21 @@ with tab_chat:
                 # Pipeline Details Explanations & Developer Mode diagnostics
                 if st.session_state.get("dev_mode", False):
                     with st.expander("🔧 Developer Mode: LLM & Prompt Metrics", expanded=True):
+                        diag = msg.get("diagnostics", {})
                         st.markdown(f"• **Detected Intent:** `{msg.get('intent', 'N/A')}`")
                         st.markdown(f"• **Retrieval Mode:** `{msg.get('retrieval_mode', 'N/A')}`")
+                        st.markdown(f"• **Top-K Requested:** `{diag.get('top_k_requested', 5)}`")
+                        st.markdown(f"• **Top-K Returned:** `{diag.get('top_k_returned', 0)}`")
+                        st.markdown(f"• **Hybrid Score:** `{diag.get('hybrid_score', 0.0):.4f}`")
+                        st.markdown(f"• **Embedding Score:** `{diag.get('embedding_score', msg.get('highest_similarity', 0.0)):.4f}`")
+                        st.markdown(f"• **Keyword Score:** `{diag.get('keyword_score', 0.0):.4f}`")
+                        st.markdown(f"• **Entity Boost Contribution:** `{diag.get('entity_score', 0.0):.4f}`")
+                        st.markdown(f"• **Document Ownership Score:** `{diag.get('document_score', 0.0):.4f}`")
+                        st.markdown(f"• **Number of Chunks Discarded During Filtering:** `{diag.get('chunks_removed_filtering', 0)}`")
                         st.markdown(f"• **Threshold Used:** `{msg.get('threshold', 0.0):.2f}`")
                         st.markdown(f"• **Highest Similarity:** `{msg.get('highest_similarity', 0.0):.4f}`")
                         st.markdown(f"• **Lowest Similarity:** `{msg.get('lowest_similarity', 0.0):.4f}`")
                         st.markdown(f"• **Average Similarity:** `{msg.get('average_similarity', 0.0):.4f}`")
-                        
-                        diag = msg.get("diagnostics", {})
                         st.markdown("##### 🛡️ Response Validation Diagnostics")
                         st.markdown(f"• **Validation Passed:** `{diag.get('validation_passed', True)}`")
                         st.markdown(f"• **Validation Failed:** `{diag.get('validation_failed', False)}`")
@@ -773,7 +850,7 @@ with tab_chat:
                         st.markdown(f"• **Retrieved Context Characters:** `{diag.get('retrieved_context_chars', 0)}`")
                         st.markdown(f"• **Final Prompt Characters:** `{diag.get('final_prompt_chars', 0)}`")
                         st.markdown(f"• **Remaining Budget:** `{diag.get('remaining_budget', 0)}`")
-                        st.markdown(f"• **Context Utilization (%):** `{diag.get('context_utilization_percent', 0.0):.2f}%`")
+                        st.markdown(f"• **Final Prompt Utilization Percentage:** `{diag.get('context_utilization_percent', 0.0):.2f}%`")
                         st.markdown(f"• **Chunks Retrieved:** `{diag.get('chunks_retrieved', 0)}`")
                         st.markdown(f"• **Chunks Included:** `{diag.get('chunks_included', 0)}`")
                         st.markdown(f"• **Chunks Trimmed:** `{diag.get('chunks_trimmed', 0)}`")
@@ -885,17 +962,63 @@ with tab_chat:
             # Developer stats
             if st.session_state.get("dev_mode", False):
                 with st.expander("🔧 Developer Mode: LLM & Prompt Metrics", expanded=True):
-                    st.markdown(f"• **Detected Intent:** `{result.intent}`")
+                    st.markdown("##### 🚀 Execution Flow & Pipeline Telemetry")
+                    st.markdown(f"• **Pipeline Stage Reached:** `{diag.get('pipeline_stage_reached', result.statistics.get('pipeline_stage_reached', 'N/A'))}`")
+                    st.markdown(f"• **Fallback Trigger Stage:** `{diag.get('fallback_trigger_stage', result.statistics.get('fallback_trigger_stage', 'NONE'))}`")
+                    st.markdown(f"• **Fallback Reason:** `{diag.get('fallback_reason', result.statistics.get('fallback_reason', 'None'))}`")
+                    st.markdown(f"• **Prompt Built (Yes/No):** `{diag.get('prompt_built', 'Yes' if result.success else 'No')}`")
+                    st.markdown(f"• **LLM Invoked (Yes/No):** `{diag.get('llm_invoked', 'Yes' if result.success else 'No')}`")
+                    st.markdown(f"• **Validator Invoked (Yes/No):** `{diag.get('validator_invoked', 'Yes' if result.success else 'No')}`")
+                    st.markdown(f"• **Final Decision:** `{diag.get('final_decision', 'SUCCESS' if result.success else 'FALLBACK')}`")
+                    st.markdown(f"• **Relevant Chunks After Filtering:** `{diag.get('relevant_chunks_after_filtering', len(result.retrieved_chunks))}`")
+                    st.markdown(f"• **Threshold Before Ranking:** `{result.statistics.get('threshold_before_ranking', 0.70):.2f}`")
+                    st.markdown(f"• **Threshold After Intent Adjustment:** `{result.statistics.get('threshold_after_intent_adjustment', result.statistics.get('threshold', 0.50)):.2f}`")
+                    st.markdown(f"• **Prompt Sent To LLM:** `{diag.get('prompt_sent_to_llm', result.statistics.get('prompt_sent_to_llm', 'No'))}`")
+                    st.markdown(f"• **Context Accepted:** `{diag.get('context_accepted', result.statistics.get('context_accepted', 'No'))}`")
+
+                    st.markdown("##### 🎯 Intent & Query Analysis")
+                    st.markdown(f"• **Intent Category:** `{result.statistics.get('intent_category', result.intent)}`")
                     st.markdown(f"• **Retrieval Mode:** `{result.retrieval_mode}`")
+                    st.markdown(f"• **Detected Entities:** `{result.statistics.get('detected_entities', [])}`")
+                    st.markdown(f"• **Document Owner(s):** `{result.statistics.get('document_owners', [])}`")
+                    st.markdown(f"• **Comparison Mode:** `{result.statistics.get('is_comparison_mode', False)}`")
+                    st.markdown(f"• **Summary Mode:** `{result.statistics.get('is_summary_mode', False)}`")
+                    st.markdown(f"• **Final Context Documents:** `{result.statistics.get('final_context_documents', [])}`")
+                    st.markdown(f"• **Number of Chunks Discarded During Filtering:** `{result.statistics.get('chunks_removed_filtering', 0)}`")
+                    st.markdown(f"• **Reason For Fallback:** `{result.statistics.get('reason_for_fallback', 'None')}`")
+                    st.markdown(f"• **Top-K Requested:** `{result.statistics.get('top_k_requested', 5)}`")
+                    st.markdown(f"• **Top-K Returned:** `{result.statistics.get('top_k_returned', len(result.retrieved_chunks))}`")
+                    st.markdown(f"• **Hybrid Score:** `{result.statistics.get('hybrid_score', 0.0):.4f}`")
+                    st.markdown(f"• **Embedding Score:** `{result.statistics.get('embedding_score', result.highest_similarity):.4f}`")
+                    st.markdown(f"• **Keyword Score:** `{result.statistics.get('keyword_score', 0.0):.4f}`")
+                    st.markdown(f"• **Entity Boost Contribution:** `{result.statistics.get('entity_score', 0.0):.4f}`")
+                    st.markdown(f"• **Document Ownership Score:** `{result.statistics.get('document_score', 0.0):.4f}`")
                     st.markdown(f"• **Threshold Used:** `{result.statistics.get('threshold', 0.0):.2f}`")
                     st.markdown(f"• **Highest Similarity:** `{result.highest_similarity:.4f}`")
                     st.markdown(f"• **Lowest Similarity:** `{result.lowest_similarity:.4f}`")
                     st.markdown(f"• **Average Similarity:** `{result.average_similarity:.4f}`")
                     
+                    st.markdown("##### 🏆 Final Retrieval Ranking")
+                    if result.retrieved_chunks:
+                        ranking_table = []
+                        for r_idx, c in enumerate(result.retrieved_chunks, 1):
+                            ranking_table.append({
+                                "Rank": f"#{r_idx}",
+                                "Source File": c.source_file,
+                                "Chunk ID": c.chunk_id.split("_")[-1],
+                                "Hybrid Score": f"{c.hybrid_score:.4f}",
+                                "Embedding Score": f"{c.similarity_score:.4f}",
+                                "Entity Boost": f"{c.entity_score:.4f}",
+                                "Doc Owner Score": f"{c.document_score:.4f}"
+                            })
+                        st.table(ranking_table)
+                    else:
+                        st.write("No chunks passed retrieval threshold.")
+
                     st.markdown("##### 🛡️ Response Validation Diagnostics")
                     st.markdown(f"• **Validation Passed:** `{diag.get('validation_passed', True)}`")
                     st.markdown(f"• **Validation Failed:** `{diag.get('validation_failed', False)}`")
-                    st.markdown(f"• **Validation Reason:** `{diag.get('validation_reason', 'Passed')}`")
+                    st.markdown(f"• **Validation Decision:** `{diag.get('validation_decision', diag.get('validation_reason', 'Passed'))}`")
                     st.markdown(f"• **Unsupported Claims Found:** `{diag.get('unsupported_claims_found', [])}`")
                     st.markdown(f"• **Unsupported Entities Found:** `{diag.get('unsupported_entities_found', [])}`")
                     st.markdown(f"• **Semantic Similarity Score:** `{diag.get('semantic_similarity_score', 1.0):.2f}`")
@@ -910,7 +1033,7 @@ with tab_chat:
                     st.markdown(f"• **Retrieved Context Characters:** `{diag.get('retrieved_context_chars', 0)}`")
                     st.markdown(f"• **Final Prompt Characters:** `{diag.get('final_prompt_chars', 0)}`")
                     st.markdown(f"• **Remaining Budget:** `{diag.get('remaining_budget', 0)}`")
-                    st.markdown(f"• **Context Utilization (%):** `{diag.get('context_utilization_percent', 0.0):.2f}%`")
+                    st.markdown(f"• **Final Prompt Utilization Percentage:** `{diag.get('context_utilization_percent', 0.0):.2f}%`")
                     st.markdown(f"• **Chunks Retrieved:** `{diag.get('chunks_retrieved', 0)}`")
                     st.markdown(f"• **Chunks Included:** `{diag.get('chunks_included', 0)}`")
                     st.markdown(f"• **Chunks Trimmed:** `{diag.get('chunks_trimmed', 0)}`")

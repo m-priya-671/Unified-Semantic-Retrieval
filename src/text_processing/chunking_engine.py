@@ -43,6 +43,12 @@ class ChunkingEngine:
         total_sentences = len(sentences)
         i = 0
         
+        import re
+        section_pattern = re.compile(
+            r'^(OBJECTIVE|EDUCATION|WORK EXPERIENCE|EXPERIENCE|PROJECTS|TECHNICAL SKILLS|SKILLS|CERTIFICATIONS|ACHIEVEMENTS|ADDITIONAL INFORMATION|SUMMARY|OVERVIEW|CONTACT INFORMATION|CONTACT|PUBLICATIONS|HONORS|AWARDS)[:\s]*$',
+            re.IGNORECASE
+        )
+        
         while i < total_sentences:
             curr_sentences = []
             curr_len = 0
@@ -51,8 +57,13 @@ class ChunkingEngine:
             j = i
             while j < total_sentences:
                 sent = sentences[j]
-                sent_len = len(sent["text"])
+                sent_text = sent["text"].strip()
+                sent_len = len(sent_text)
                 
+                # Break before starting a new major section header if current chunk is non-empty
+                if len(curr_sentences) > 0 and section_pattern.match(sent_text):
+                    break
+                    
                 # Must include at least the first sentence to avoid infinite loops
                 if len(curr_sentences) > 0 and (curr_len + sent_len > size or curr_len + sent_len > MAX_CHUNK_LENGTH):
                     break
@@ -64,11 +75,17 @@ class ChunkingEngine:
             chunk_text = " ".join(s["text"] for s in curr_sentences).strip()
             
             # Setup chunk metadata
+            from src.text_processing.entity_extractor import EntityExtractor
+            doc_owner = doc.metadata.get("document_owner") or EntityExtractor.extract_document_owner(doc.text, doc.source_file)
+            chunk_entities = EntityExtractor.extract_entities(chunk_text)
+            
             chunk_meta = {
                 "source_file": doc.source_file,
                 "source_type": doc.source_type,
                 "parent_id": doc.document_id,
-                "languages": doc.languages
+                "languages": doc.languages,
+                "document_owner": doc_owner,
+                "entities_detected": chunk_entities
             }
             
             source_ref = "Unknown"

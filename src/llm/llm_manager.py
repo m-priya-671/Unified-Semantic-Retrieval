@@ -48,19 +48,44 @@ class LLMManager:
         question_id = str(uuid.uuid4())
         timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         
-        # 1. No-Context Handling
+        # 1. No-Context & Unknown Entity Handling
         if not retrieval_result.success:
-            logger.info("Skipping model inference: RetrievalResult reports failure.")
-            fallback_msg = "The uploaded document contains limited information related to your question, so a detailed answer cannot be generated from the available content."
+            logger.info(f"Skipping model inference: RetrievalResult reports failure ({retrieval_result.reason}).")
+            fallback_msg = retrieval_result.message if retrieval_result.message else "The uploaded document contains limited information related to your question, so a detailed answer cannot be generated from the available content."
             latency_metrics = {
                 "prompt_construction_time_ms": 0.0,
                 "inference_time_ms": 0.0,
                 "formatting_time_ms": 0.0,
                 "total_response_latency_ms": (time.time() - start_total) * 1000.0
             }
+            diag = {
+                "pipeline_stage_reached": "RETRIEVAL_STAGE",
+                "fallback_trigger_stage": "RETRIEVAL_FAILURE",
+                "fallback_reason": retrieval_result.reason,
+                "prompt_sent_to_llm": "No",
+                "llm_invoked": "No",
+                "context_accepted": "No",
+                "model": self.model_name,
+                "prompt_length": 0,
+                "context_length": 0,
+                "context_limit": OLLAMA_OPTIONS.get("num_ctx", 1024),
+                "num_predict": OLLAMA_OPTIONS.get("num_predict", 300),
+                "runtime_mode": LLM_RUNTIME_MODE,
+                "runtime_profile": LLM_RUNTIME_PROFILE,
+                "request_time": timestamp,
+                "inference_time_ms": 0.0,
+                "http_status": None,
+                "returned_characters": 0,
+                "ollama_error": f"Retrieval failed: {retrieval_result.reason}",
+                "gpu_oom_detected": "No",
+                "retry_performed": "No",
+                "final_runtime_mode": "CPU" if LLM_RUNTIME_MODE == "cpu" else ("GPU" if LLM_RUNTIME_MODE == "gpu" else "auto")
+            }
+            if retrieval_result.statistics:
+                diag.update(retrieval_result.statistics)
             return GroundedAnswer(
                 success=False,
-                reason="NO_RELEVANT_CONTEXT",
+                reason=retrieval_result.reason,
                 message=fallback_msg,
                 answer=fallback_msg,
                 conversation_id=conversation_id,
@@ -68,23 +93,7 @@ class LLMManager:
                 timestamp=timestamp,
                 prompt_version=PROMPT_VERSION,
                 latency_metrics=latency_metrics,
-                diagnostics={
-                    "model": self.model_name,
-                    "prompt_length": 0,
-                    "context_length": 0,
-                    "context_limit": OLLAMA_OPTIONS.get("num_ctx", 1024),
-                    "num_predict": OLLAMA_OPTIONS.get("num_predict", 300),
-                    "runtime_mode": LLM_RUNTIME_MODE,
-                    "runtime_profile": LLM_RUNTIME_PROFILE,
-                    "request_time": timestamp,
-                    "inference_time_ms": 0.0,
-                    "http_status": None,
-                    "returned_characters": 0,
-                    "ollama_error": "No relevant context found during retrieval.",
-                    "gpu_oom_detected": "No",
-                    "retry_performed": "No",
-                    "final_runtime_mode": "CPU" if LLM_RUNTIME_MODE == "cpu" else ("GPU" if LLM_RUNTIME_MODE == "gpu" else "auto")
-                }
+                diagnostics=diag
             )
             
         # 2. Pre-Inference Service Check
@@ -230,6 +239,10 @@ class LLMManager:
             raw_answer, limited_context, retrieval_result.query, intent=retrieval_result.intent
         )
         diagnostics.update(val_diag)
+        diagnostics["validator_invoked"] = "Yes"
+        diagnostics["prompt_built"] = "Yes"
+        diagnostics["llm_invoked"] = "Yes"
+        diagnostics["relevant_chunks_after_filtering"] = chunks_used
         
         if not is_valid:
             fallback_msg = "The uploaded document contains limited information related to your question, so a detailed answer cannot be generated from the available content."
@@ -240,7 +253,15 @@ class LLMManager:
                 "formatting_time_ms": 0.0,
                 "total_response_latency_ms": (time.time() - start_total) * 1000.0
             }
+            diagnostics["pipeline_stage_reached"] = "RESPONSE_VALIDATION_FAILED"
+            diagnostics["fallback_trigger_stage"] = "RESPONSE_VALIDATOR"
+            diagnostics["fallback_reason"] = val_diag.get("validation_reason", "Validation failed")
+            diagnostics["final_decision"] = f"FALLBACK: Validation Failed ({val_diag.get('validation_reason')})"
             diagnostics["ollama_error"] = f"Grounded response validation failed: {val_diag.get('validation_reason')}"
+            
+            if retrieval_result.statistics:
+                diagnostics.update(retrieval_result.statistics)
+                
             return GroundedAnswer(
                 success=False,
                 reason="VALIDATION_FAILED",
@@ -256,9 +277,21 @@ class LLMManager:
  
         # 7. Citations & Formatting
         start_fmt = time.time()
-        citations_md, sources_list = CitationFormatter.format(retrieval_result.retrieved_chunks[:chunks_used])
+        citations_md, sources_list = CitationFormatter.format(
+            retrieval_result.retrieved_chunks[:chunks_used],
+            answer_text=raw_answer
+        )
         formatted_answer = AnswerFormatter.format(raw_answer, citations_md)
         fmt_time = (time.time() - start_fmt) * 1000.0
+        
+        diagnostics["pipeline_stage_reached"] = "FINAL_RESPONSE_COMPLETE"
+        diagnostics["fallback_trigger_stage"] = "NONE"
+        diagnostics["fallback_reason"] = "None"
+        diagnostics["final_decision"] = "SUCCESS: Grounded answer generated and validated"
+        
+        # Merge retrieval stats into diagnostics for Developer Mode
+        if retrieval_result.statistics:
+            diagnostics.update(retrieval_result.statistics)
         
         latency_metrics = {
             "prompt_construction_time_ms": prompt_time,

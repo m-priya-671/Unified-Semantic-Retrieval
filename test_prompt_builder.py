@@ -165,13 +165,13 @@ class TestPromptBuilder(unittest.TestCase):
         - No chunk is truncated.
         """
         query = "Skip and continue test"
-        max_limit = 1300
         prompt_empty, _, _, diag_empty = PromptBuilder.build_with_diagnostics(
             query=query,
             chunks=[],
-            max_context_chars=max_limit
+            max_context_chars=1300
         )
         base_size = diag_empty["base_prompt_chars"]
+        max_limit = base_size + 400
 
         r1 = RetrievalChunk("r1", "d1", "f1.pdf", "P1", 0.95, "HIGH", "Small rank 1 text.")
         r2 = RetrievalChunk("r2", "d2", "f2.pdf", "P2", 0.85, "MEDIUM", "X" * 450)

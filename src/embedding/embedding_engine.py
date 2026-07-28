@@ -5,6 +5,8 @@ from typing import List
 from src.config.settings import MODELS_DIR, EMBEDDING_MODEL_NAME
 from src.utils.logger import logger
 
+_MODEL_SINGLETONS = {}
+
 class EmbeddingEngine:
     """Wrapper class around local SentenceTransformers to perform high-performance 
     offline text-to-vector embedding generation.
@@ -19,22 +21,40 @@ class EmbeddingEngine:
         name = model_name if model_name is not None else EMBEDDING_MODEL_NAME
         self.embeddings_dir = MODELS_DIR / "embeddings"
         os.makedirs(self.embeddings_dir, exist_ok=True)
-        
-        logger.info(f"Loading local embedding model '{name}' (cache folder: {self.embeddings_dir})...")
         start_time = time.time()
         
-        # Load SentenceTransformer locally using target cache directory
-        from sentence_transformers import SentenceTransformer
-        self.model = SentenceTransformer(
-            model_name_or_path=name,
-            cache_folder=str(self.embeddings_dir),
-            device="cpu"  # Force CPU execution for consistent offline behavior
-        )
+        if name in _MODEL_SINGLETONS:
+            logger.info(f"Reusing cached singleton embedding model instance for '{name}'")
+            self.model = _MODEL_SINGLETONS[name]
+        else:
+            logger.info(f"Loading local embedding model '{name}' (cache folder: {self.embeddings_dir}, local_files_only=True)...")
+            
+            import gc
+            gc.collect()
+            from sentence_transformers import SentenceTransformer
+            try:
+                self.model = SentenceTransformer(
+                    model_name_or_path=name,
+                    cache_folder=str(self.embeddings_dir),
+                    device="cpu",  # Force CPU execution for consistent offline behavior
+                    local_files_only=True
+                )
+            except Exception as e:
+                logger.warning(f"Initial embedding model load attempt raised ({str(e)}). Executing GC and retrying...")
+                gc.collect()
+                time.sleep(0.5)
+                self.model = SentenceTransformer(
+                    model_name_or_path=name,
+                    cache_folder=str(self.embeddings_dir),
+                    device="cpu",
+                    local_files_only=True
+                )
+            _MODEL_SINGLETONS[name] = self.model
+            
         self.model_name = name
         self.dimension = self.model.get_embedding_dimension()
         
-        logger.info(f"Embedding model loaded successfully in {time.time() - start_time:.2f}s. "
-                    f"Dimensions: {self.dimension}")
+        logger.info(f"Embedding model ready in {time.time() - start_time:.2f}s. Dimensions: {self.dimension}")
 
     def generate(self, texts: List[str]) -> np.ndarray:
         """Encodes a list of text segments into unit-length L2-normalized vectors.

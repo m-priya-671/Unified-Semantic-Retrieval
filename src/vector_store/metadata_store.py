@@ -28,10 +28,20 @@ class MetadataStore:
                         chunk_text TEXT,
                         embedding_model TEXT,
                         indexed_at TEXT,
-                        status TEXT
+                        status TEXT,
+                        document_owner TEXT,
+                        entities_detected TEXT
                     )
                 """)
                 
+                # Check and add missing columns for backward compatibility
+                cursor.execute("PRAGMA table_info(vector_metadata)")
+                existing_cols = {row[1] for row in cursor.fetchall()}
+                if "document_owner" not in existing_cols:
+                    cursor.execute("ALTER TABLE vector_metadata ADD COLUMN document_owner TEXT")
+                if "entities_detected" not in existing_cols:
+                    cursor.execute("ALTER TABLE vector_metadata ADD COLUMN entities_detected TEXT")
+
                 # Table 2: Document-level indexing status
                 cursor.execute("""
                     CREATE TABLE IF NOT EXISTS document_index_status (
@@ -63,6 +73,23 @@ class MetadataStore:
             logger.warning(f"Failed to check chunk indexed status: {str(e)}")
         return False
 
+    def check_entity_exists(self, entity_name: str) -> bool:
+        """Checks if a target entity string exists in any document_owner, entities_detected, or source_file field."""
+        if not entity_name:
+            return False
+        try:
+            pattern = f"%{entity_name.strip().lower()}%"
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM vector_metadata WHERE LOWER(document_owner) LIKE ? OR LOWER(entities_detected) LIKE ? OR LOWER(source_file) LIKE ? LIMIT 1",
+                    (pattern, pattern, pattern)
+                )
+                return cursor.fetchone() is not None
+        except Exception as e:
+            logger.warning(f"Failed to check entity existence: {str(e)}")
+            return False
+
     def add_chunk_metadata_tx(
         self, 
         cursor: sqlite3.Cursor, 
@@ -72,28 +99,19 @@ class MetadataStore:
         source_file: str, 
         source_reference: str, 
         chunk_text: str, 
-        embedding_model: str
+        embedding_model: str,
+        document_owner: str = "Unknown",
+        entities_detected: str = ""
     ):
-        """Inserts a single chunk metadata mapping record within an active SQLite transaction.
-        
-        Args:
-            cursor: Active database transaction cursor.
-            faiss_id: Sequence key assigned to FAISS index vector.
-            chunk_id: Unique chunk ID format.
-            document_id: Parent document content ID.
-            source_file: Upload file basename.
-            source_reference: Citations page/block/timestamp.
-            chunk_text: Text snippet payload.
-            embedding_model: Model name.
-        """
+        """Inserts a single chunk metadata mapping record within an active SQLite transaction."""
         indexed_at = time.strftime("%Y-%m-%d %H:%M:%S")
         cursor.execute(
             """
             INSERT OR REPLACE INTO vector_metadata 
-            (faiss_id, chunk_id, document_id, source_file, source_reference, chunk_text, embedding_model, indexed_at, status) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (faiss_id, chunk_id, document_id, source_file, source_reference, chunk_text, embedding_model, indexed_at, status, document_owner, entities_detected) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (faiss_id, chunk_id, document_id, source_file, source_reference, chunk_text, embedding_model, indexed_at, "Indexed")
+            (faiss_id, chunk_id, document_id, source_file, source_reference, chunk_text, embedding_model, indexed_at, "Indexed", document_owner, entities_detected)
         )
 
     def update_document_status_tx(
@@ -174,7 +192,26 @@ class MetadataStore:
         except Exception as e:
             logger.error(f"Error fetching bulk metadata: {str(e)}")
             
-        return []
+    def check_entity_exists(self, entity_name: str) -> bool:
+        """Checks if a named entity exists across document owners, filenames, entities, or chunk texts in SQLite."""
+        if not entity_name:
+            return True
+        try:
+            pattern = f"%{entity_name.strip().lower()}%"
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT 1 FROM vector_metadata 
+                    WHERE LOWER(document_owner) LIKE ? 
+                       OR LOWER(source_file) LIKE ? 
+                       OR LOWER(entities_detected) LIKE ? 
+                       OR LOWER(chunk_text) LIKE ?
+                    LIMIT 1
+                """, (pattern, pattern, pattern, pattern))
+                return cursor.fetchone() is not None
+        except Exception as e:
+            logger.warning(f"Error checking entity existence for '{entity_name}': {str(e)}")
+            return True
 
     def remove_metadata_by_document(self, cursor: sqlite3.Cursor, document_id: str) -> List[int]:
         """Deletes chunk and document logs for a file inside an active transaction.
@@ -256,7 +293,7 @@ class MetadataStore:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT faiss_id, chunk_id, document_id, source_file, source_reference, chunk_text "
+                    "SELECT faiss_id, chunk_id, document_id, source_file, source_reference, chunk_text, document_owner, entities_detected "
                     "FROM vector_metadata WHERE document_id = ? AND faiss_id BETWEEN ? AND ? "
                     "ORDER BY faiss_id",
                     (document_id, target_faiss_id - limit, target_faiss_id + limit)

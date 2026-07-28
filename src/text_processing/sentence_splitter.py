@@ -26,9 +26,38 @@ class SentenceSplitter:
             "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec"
         }
         
-        # Regex to split on . or ? or ! followed by one or more spaces
+        section_pattern = re.compile(
+            r'^(OBJECTIVE|EDUCATION|WORK EXPERIENCE|EXPERIENCE|PROJECTS|TECHNICAL SKILLS|SKILLS|CERTIFICATIONS|ACHIEVEMENTS|ADDITIONAL INFORMATION|SUMMARY|OVERVIEW|CONTACT INFORMATION|CONTACT|PUBLICATIONS|HONORS|AWARDS)[:\s]*$',
+            re.IGNORECASE
+        )
+
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        
+        # Merge wrapped lines before splitting sentences
+        merged_lines = []
+        for line in lines:
+            if not merged_lines:
+                merged_lines.append(line)
+                continue
+            
+            prev = merged_lines[-1]
+            is_prev_header = bool(section_pattern.match(prev))
+            is_curr_header = bool(section_pattern.match(line))
+            is_bullet = line.startswith(('•', '-', '*', '1.', '2.', '3.'))
+            
+            if not is_prev_header and not is_curr_header and not is_bullet and (prev[-1] not in '.!?:' or line[0].islower()):
+                merged_lines[-1] = f"{prev} {line}"
+            else:
+                merged_lines.append(line)
+        
         pattern = re.compile(r'(?<=[.!?])\s+')
-        raw_splits = pattern.split(text.strip())
+        
+        raw_splits = []
+        for line in merged_lines:
+            splits = pattern.split(line)
+            for s in splits:
+                if s.strip():
+                    raw_splits.append(s.strip())
         
         sentences = []
         buffer_sent = ""

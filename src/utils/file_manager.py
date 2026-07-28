@@ -48,6 +48,17 @@ class FileManager:
             logger.warning(f"File validation failed for {file_name}: Unsupported extension '.{ext}'")
             return False, details
 
+        if file_size == 0:
+            details = {
+                "file_name": file_name,
+                "size_mb": 0.0,
+                "limit_mb": limit / (1024 * 1024),
+                "reason": "The uploaded file is empty (0 bytes).",
+                "suggestion": "Please select a valid, non-empty file to upload."
+            }
+            logger.warning(f"File validation failed for {file_name}: File is empty (0 bytes)")
+            return False, details
+
         limit = UPLOAD_LIMITS[category]
         if file_size > limit:
             details = {

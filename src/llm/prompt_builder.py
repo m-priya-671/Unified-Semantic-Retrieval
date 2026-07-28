@@ -11,19 +11,66 @@ class PromptBuilder:
         "1. Answer the user request relying ONLY on the clear facts present in the Context section below.\n"
         "2. Natural paraphrasing, rewording, sentence restructuring, and summarization are encouraged. Do NOT copy verbatim unless necessary.\n"
         "3. Do NOT invent facts, numbers, dates, names, or unsupported claims.\n"
-        "4. If the Context does not contain the necessary information, state: \"The uploaded document contains limited information related to your question, so a detailed answer cannot be generated from the available content.\"\n"
-        "5. Keep the response concise, objective, and directly relevant to the query.\n"
-        "6. If the query or context is in Tamil, answer in Tamil. If in English, answer in English. Maintain multilingual alignment."
+        "4. Ensure every generated statement is supported by retrieved context. Do NOT infer technologies, responsibilities, or experience beyond the retrieved evidence. If evidence is indirect, explicitly state that the document implies the information rather than asserting it as fact.\n"
+        "5. Synthesize and answer directly using all provided facts in the Context. ONLY if the Context is completely empty or completely unrelated to the question, state: \"The uploaded document contains limited information related to your question, so a detailed answer cannot be generated from the available content.\"\n"
+        "6. Keep the response concise, objective, and directly relevant to the query.\n"
+        "7. If the query or context is in Tamil, answer in Tamil. If in English, answer in English. Maintain multilingual alignment."
+    )
+
+    FACT_LOOKUP_SYSTEM_PROMPT = (
+        "You are an expert AI assistant providing strictly grounded factual responses based ONLY on the provided context.\n"
+        "Follow these factual response rules:\n"
+        "1. Return concise factual responses without long narrative introductory or concluding paragraphs.\n"
+        "2. Use clean structured formatting for Phone Number, Email, CGPA, Skills, Certifications, and Contact Details.\n"
+        "Examples:\n"
+        "Phone Number\n+91 XXXXX XXXXX\n\n"
+        "Email\nuser@example.com\n\n"
+        "CGPA\n8.5\n"
+        "3. Do NOT invent numbers, emails, or phone numbers. Rely strictly on facts in Context.\n"
+        "4. If the requested fact is missing from Context, state 'Not specified'."
+    )
+
+    LIST_LOOKUP_SYSTEM_PROMPT = (
+        "You are an expert AI assistant providing strictly grounded lists based ONLY on the provided context.\n"
+        "Follow these list formatting rules:\n"
+        "1. Projects should be returned as structured bullet lists, detailing project name, description/responsibilities, and tech stack if available.\n"
+        "2. Skills and Certifications should be returned as structured bullet lists.\n"
+        "3. Do NOT infer technologies, responsibilities, or experience beyond the retrieved evidence."
     )
 
     SUMMARY_SYSTEM_PROMPT = (
         "You are an expert AI assistant providing strictly grounded document summaries based ONLY on the provided context.\n"
         "Follow these summary rules:\n"
-        "1. Generate a clear, concise, and well-structured summary using key facts, main topics, and essential details present in the Context below.\n"
-        "2. Paraphrasing, rewording, and synthesis are encouraged. Do NOT look for a pre-existing summary section; synthesize from the available content.\n"
+        "1. Summaries MUST contain balanced markdown sections with the following exact headers:\n"
+        "### Profile\n"
+        "### Education\n"
+        "### Experience\n"
+        "### Projects\n"
+        "### Skills\n"
+        "### Certifications\n"
+        "2. Populate each section using facts explicitly present in the Context. If no details exist for a section, write 'No details available.' under that section.\n"
         "3. Do NOT invent facts, statistics, names, or external information.\n"
-        "4. If the Context contains insufficient meaningful text, state: \"The uploaded document contains limited information related to your question, so a detailed answer cannot be generated from the available content.\"\n"
+        "4. Synthesize all retrieved context into a grounded summary across the headers. Do NOT decline if context chunks are present.\n"
         "5. If the query or context is in Tamil, answer in Tamil. If in English, answer in English."
+    )
+
+    COMPARISON_SYSTEM_PROMPT = (
+        "You are an expert AI assistant providing strictly grounded multi-document comparisons based ONLY on the provided context.\n"
+        "Follow these comparison rules:\n"
+        "1. Comparison responses MUST ALWAYS be rendered as a clean Markdown Table contrasting the subjects across requested categories.\n"
+        "2. Search both resumes/documents for every requested category and include the following comparison fields as table rows:\n"
+        "• Name\n"
+        "• Education\n"
+        "• CGPA\n"
+        "• Experience\n"
+        "• Skills\n"
+        "• Projects\n"
+        "• Certifications\n"
+        "• Technologies\n"
+        "• Career Focus\n"
+        "3. Populate information whenever it exists for each subject.\n"
+        "4. Only display 'Not Available' if the information genuinely does not exist in the context for that subject.\n"
+        "5. Do NOT invent facts, qualifications, numbers, dates, or names."
     )
 
     @classmethod
@@ -42,7 +89,7 @@ class PromptBuilder:
             chunks: List of retrieved chunks.
             max_context_chars: Hard limit for final prompt character count.
             return_diagnostics: If True, returns a 4-tuple including diagnostics dictionary.
-            intent: Query intent ("QUESTION" or "SUMMARY").
+            intent: Query intent ("QUESTION", "SUMMARY", "COMPARISON", etc.).
             
         Returns:
             Tuple of (full_prompt_string, limited_context_string, chunks_used_count)
@@ -78,7 +125,18 @@ class PromptBuilder:
             Tuple of (final_prompt, limited_context, chunks_included_count, diagnostics_dict)
         """
         safe_query = query if query is not None else ""
-        system_text = cls.SUMMARY_SYSTEM_PROMPT if intent == "SUMMARY" else cls.SYSTEM_PROMPT
+        query_lower = safe_query.lower()
+        
+        if intent == "COMPARISON" or any(kw in query_lower for kw in ["compare", "comparison", "versus", "vs", "difference"]):
+            system_text = cls.COMPARISON_SYSTEM_PROMPT
+        elif intent in ["SUMMARIZATION", "OVERVIEW", "SUMMARY"]:
+            system_text = cls.SUMMARY_SYSTEM_PROMPT
+        elif intent == "FACT_LOOKUP" or any(kw in query_lower for kw in ["phone", "email", "number", "cgpa", "gpa", "contact", "mobile"]):
+            system_text = cls.FACT_LOOKUP_SYSTEM_PROMPT
+        elif intent in ["SECTION_LOOKUP", "PROJECT_LOOKUP", "CERTIFICATION_LOOKUP"] or any(kw in query_lower for kw in ["project", "projects", "skill", "skills", "certification", "certifications"]):
+            system_text = cls.LIST_LOOKUP_SYSTEM_PROMPT
+        else:
+            system_text = cls.SYSTEM_PROMPT
         
         system_prompt_chars = len(system_text)
         question_chars = len(safe_query)

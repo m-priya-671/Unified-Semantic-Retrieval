@@ -48,6 +48,9 @@ class SearchUtils:
         for idx, fid in enumerate(flat_ids):
             if fid in id_to_metadata:
                 row = id_to_metadata[fid]
+                entities_val = row.get("entities_detected", "")
+                entities_list = [e.strip() for e in entities_val.split(",") if e.strip()] if isinstance(entities_val, str) else entities_val
+                
                 structured_results.append({
                     "faiss_id": fid,
                     "chunk_id": row["chunk_id"],
@@ -55,7 +58,9 @@ class SearchUtils:
                     "source_file": row["source_file"],
                     "source_reference": row["source_reference"],
                     "similarity_score": round(flat_scores[idx], 6),
-                    "chunk_text": row["chunk_text"]
+                    "chunk_text": row["chunk_text"],
+                    "document_owner": row.get("document_owner", "Unknown"),
+                    "entities_detected": entities_list
                 })
                 
         logger.debug(f"Mapped {len(structured_results)} FAISS vector IDs to SQLite metadata.")

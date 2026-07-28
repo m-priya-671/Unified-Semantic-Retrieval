@@ -91,11 +91,17 @@ class DocumentConverter:
             
         created_at = time.strftime("%Y-%m-%d %H:%M:%S")
         
+        from src.text_processing.entity_extractor import EntityExtractor
+        doc_owner = EntityExtractor.extract_document_owner(full_text, source_file)
+        doc_entities = EntityExtractor.extract_entities(full_text)
+
         # 5. Collate parent metadata
         parent_metadata = {
             "source_type": source_type,
             "total_extracted_items": len(documents),
-            "sentences": sentences_map  # Preserved coordinates map
+            "sentences": sentences_map,  # Preserved coordinates map
+            "document_owner": doc_owner,
+            "entities_detected": doc_entities
         }
         
         return UnifiedDocument(
