@@ -27,28 +27,37 @@ class EmbeddingEngine:
             logger.info(f"Reusing cached singleton embedding model instance for '{name}'")
             self.model = _MODEL_SINGLETONS[name]
         else:
-            logger.info(f"Loading local embedding model '{name}' (cache folder: {self.embeddings_dir}, local_files_only=True)...")
-            
             import gc
             gc.collect()
-            from sentence_transformers import SentenceTransformer
-            try:
-                self.model = SentenceTransformer(
-                    model_name_or_path=name,
-                    cache_folder=str(self.embeddings_dir),
-                    device="cpu",  # Force CPU execution for consistent offline behavior
-                    local_files_only=True
-                )
-            except Exception as e:
-                logger.warning(f"Initial embedding model load attempt raised ({str(e)}). Executing GC and retrying...")
-                gc.collect()
-                time.sleep(0.5)
-                self.model = SentenceTransformer(
-                    model_name_or_path=name,
-                    cache_folder=str(self.embeddings_dir),
-                    device="cpu",
-                    local_files_only=True
-                )
+            
+            self.model = None
+            last_err = None
+            
+            for attempt in range(1, 4):
+                try:
+                    import torch
+                    os.environ["OMP_NUM_THREADS"] = "1"
+                    os.environ["MKL_NUM_THREADS"] = "1"
+                    torch.set_num_threads(1)
+                    from sentence_transformers import SentenceTransformer
+                    with torch.no_grad():
+                        self.model = SentenceTransformer(
+                            model_name_or_path=name,
+                            cache_folder=str(self.embeddings_dir),
+                            device="cpu",  # Force CPU execution for consistent offline behavior
+                            local_files_only=True
+                        )
+                    logger.info(f"Embedding model loaded successfully on attempt {attempt}.")
+                    break
+                except Exception as e:
+                    last_err = e
+                    logger.warning(f"Embedding model load attempt {attempt} failed: {str(e)}. Retrying after cleanup...")
+                    gc.collect()
+                    time.sleep(attempt * 2.0)
+            
+            if self.model is None:
+                logger.error(f"Failed to load embedding model after 3 attempts. Last error: {str(last_err)}")
+                raise last_err
             _MODEL_SINGLETONS[name] = self.model
             
         self.model_name = name

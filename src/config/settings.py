@@ -89,9 +89,8 @@ RETRIEVAL_WEIGHTS = {
 }
 
 # LLM Configs
-LLM_MODEL_NAME = "phi3:mini"
+LLM_MODEL_NAME = "qwen2.5:3b"
 PROMPT_VERSION = "1.0"
-MAX_CONTEXT_CHARACTERS = 4000
 
 # Ollama Runtime Settings
 LLM_RUNTIME_MODE = "cpu"  # "auto", "gpu", "cpu"
@@ -100,7 +99,7 @@ AUTO_CPU_FALLBACK = True
 
 OLLAMA_PROFILES = {
     "LOW_MEMORY": {
-        "num_ctx": 2048,
+        "num_ctx": 1024,
         "num_predict": 200
     },
     "BALANCED": {
@@ -120,3 +119,7 @@ OLLAMA_OPTIONS = {
     "num_gpu": -1,
     "seed": 42
 }
+
+# Derived dynamic context character budget limit (approx. 4 characters per token)
+MAX_CONTEXT_CHARACTERS = OLLAMA_OPTIONS["num_ctx"] * 4
+

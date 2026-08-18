@@ -196,14 +196,15 @@ class OllamaClient:
         response, elapsed_time_ms, conn_err = make_request(payload)
         diagnostics["inference_time_ms"] = elapsed_time_ms
 
-        if conn_err:
-            diagnostics["ollama_error"] = conn_err
+        if conn_err or response is None:
+            err_msg = conn_err if conn_err else "No response returned from Ollama server."
+            diagnostics["ollama_error"] = err_msg
             logger.error("Ollama Response Diagnostics [FAILED]:")
             logger.error(f"- HTTP status: Connection Error")
             logger.error(f"- Total request time: {elapsed_time_ms:.2f} ms")
-            logger.error(f"- Ollama error body: {conn_err}")
+            logger.error(f"- Ollama error body: {err_msg}")
             write_runtime_log(diagnostics, success=False)
-            raise_runtime_error(f"Ollama API Connection Error: {conn_err}")
+            raise_runtime_error(f"Ollama API Connection Error: {err_msg}")
 
         diagnostics["http_status"] = response.status_code
         logger.info("Ollama Response Diagnostics:")
@@ -241,10 +242,11 @@ class OllamaClient:
             response, elapsed_time_ms, conn_err = make_request(payload)
             diagnostics["inference_time_ms"] += elapsed_time_ms
             
-            if conn_err:
-                diagnostics["ollama_error"] = conn_err
+            if conn_err or response is None:
+                err_msg = conn_err if conn_err else "No response returned from Ollama server."
+                diagnostics["ollama_error"] = err_msg
                 write_runtime_log(diagnostics, success=False)
-                raise_runtime_error(f"Ollama API Connection Error on Retry: {conn_err}")
+                raise_runtime_error(f"Ollama API Connection Error on Retry: {err_msg}")
                 
             diagnostics["http_status"] = response.status_code
             
@@ -263,6 +265,7 @@ class OllamaClient:
                     
                     cpu_options = OLLAMA_OPTIONS.copy()
                     cpu_options.update(OLLAMA_PROFILES["LOW_MEMORY"])
+                    cpu_options["num_ctx"] = 512  # Emergency 512 token context window
                     cpu_options["num_gpu"] = 0  # Force CPU Mode
                     
                     payload["options"] = cpu_options
@@ -273,10 +276,11 @@ class OllamaClient:
                     response, elapsed_time_ms, conn_err = make_request(payload)
                     diagnostics["inference_time_ms"] += elapsed_time_ms
                     
-                    if conn_err:
-                        diagnostics["ollama_error"] = conn_err
+                    if conn_err or response is None:
+                        err_msg = conn_err if conn_err else "No response returned from Ollama server."
+                        diagnostics["ollama_error"] = err_msg
                         write_runtime_log(diagnostics, success=False)
-                        raise_runtime_error(f"Ollama API Connection Error on CPU Fallback: {conn_err}")
+                        raise_runtime_error(f"Ollama API Connection Error on CPU Fallback: {err_msg}")
                         
                     diagnostics["http_status"] = response.status_code
                     

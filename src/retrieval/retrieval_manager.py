@@ -28,12 +28,13 @@ class RetrievalManager:
         self.index_manager = index_manager if index_manager is not None else IndexManager()
         self.engine = RetrievalEngine(self.embedding_manager, self.index_manager)
 
-    def search(self, raw_query: str, config: RetrievalConfig = None) -> RetrievalResult:
+    def search(self, raw_query: str, config: RetrievalConfig = None, recent_turns: List[Dict[str, Any]] = None) -> RetrievalResult:
         """Executes the complete semantic search and context builder pipeline.
         
         Args:
             raw_query: Raw input text query.
             config: Specific config overrides (defaults to settings properties).
+            recent_turns: Optional recent conversation turns for pronoun resolution.
             
         Returns:
             A populated RetrievalResult dataclass object.
@@ -54,6 +55,24 @@ class RetrievalManager:
         from src.retrieval.intent_classifier import IntentClassifier
         query_info = QueryParser.parse(processed_query)
         
+        # Pronoun resolution: inherit target entities from recent history if query contains pronouns
+        target_entities = query_info.get("target_entities", [])
+        if recent_turns and not target_entities:
+            import re
+            pronouns = {"he", "his", "him", "she", "her", "hers", "they", "their", "them", "individual", "person"}
+            words_lower = set(re.findall(r'\b[a-zA-Z0-9_-]+\b', processed_query.lower()))
+            if words_lower.intersection(pronouns):
+                for turn in reversed(recent_turns):
+                    if turn.get("role") == "user":
+                        prev_content = turn.get("content", "")
+                        prev_proc = QueryProcessor.process(prev_content)
+                        prev_info = QueryParser.parse(prev_proc)
+                        if prev_info.get("target_entities"):
+                            target_entities = prev_info["target_entities"]
+                            query_info["target_entities"] = target_entities
+                            logger.info(f"Pronoun resolution: inherited target entities {target_entities} from history.")
+                            break
+
         mode = config.retrieval_mode
         if mode == "Automatic":
             intent = IntentClassifier.classify(processed_query, query_info=query_info, metadata_store=self.index_manager.metadata_store)
@@ -120,6 +139,25 @@ class RetrievalManager:
                 latency_metrics=latency_metrics
             )
 
+        # 4b. Scope validation check
+        if config.doc_scope in ["Selected Documents", "Current Chat Documents"] and not config.selected_documents:
+            scope_msg = (
+                f"No documents are available in the active search scope ('{config.doc_scope}'). "
+                f"Please select target documents in the sidebar or switch search scope to 'All Documents'."
+            )
+            logger.warning(f"Retrieval halted: active scope '{config.doc_scope}' contains no selected documents.")
+            return RetrievalResult(
+                success=False,
+                reason="NO_DOCUMENTS_IN_SCOPE",
+                message=scope_msg,
+                query=raw_query,
+                language=lang,
+                language_confidence=lang_conf,
+                intent=intent,
+                retrieval_mode=mode,
+                latency_metrics={"total_latency_ms": (time.time() - start_total) * 1000.0}
+            )
+
         # 5. Unknown Entity Direct Intercept
         if intent == "UNKNOWN_ENTITY":
             target_entities = query_info.get("target_entities", [])
@@ -170,10 +208,62 @@ class RetrievalManager:
                 latency_metrics=latency_metrics
             )
 
+        DOC_LEVEL_INTENTS = {
+            "SUMMARIZATION", "SUMMARY", "OVERVIEW", "KEY_POINTS", 
+            "QUIZ", "NOTES", "TIMELINE", "ACTION_ITEMS", "PEOPLE", 
+            "ORGANIZATIONS", "CONTACTS", "COMPARISON"
+        }
+
+        if intent in DOC_LEVEL_INTENTS:
+            active_threshold = 0.0
+            threshold_after = 0.0
+
         # 6. Search Retrieval Engine (fetch wider candidate pool for hybrid reranking)
         try:
             fetch_k = max(config.top_k * 3, 15)
-            query_vector, raw_candidates, latencies = self.engine.retrieve(processed_query, fetch_k)
+            is_broad_entity_lookup = (intent == "ENTITY_LOOKUP" and not target_sections)
+            
+            if is_broad_entity_lookup and target_entities:
+                import sqlite3
+                raw_candidates = []
+                for ent in target_entities:
+                    pattern = f"%{ent.strip().lower()}%"
+                    with sqlite3.connect(self.index_manager.metadata_store.db_path) as conn:
+                        conn.row_factory = sqlite3.Row
+                        cursor = conn.cursor()
+                        cursor.execute(
+                            "SELECT * FROM vector_metadata WHERE LOWER(document_owner) LIKE ? OR LOWER(source_file) LIKE ?",
+                            (pattern, pattern)
+                        )
+                        rows = cursor.fetchall()
+                        for row in rows:
+                            item = dict(row)
+                            item["similarity_score"] = 0.90  # assign a high base similarity score for ranking
+                            raw_candidates.append(item)
+                logger.info(f"Broad ENTITY_LOOKUP: loaded {len(raw_candidates)} chunks for entities {target_entities} directly from MetadataStore.")
+            else:
+                query_vector, raw_candidates, latencies = self.engine.retrieve(processed_query, fetch_k)
+                if config.selected_documents:
+                    sel_set = set(config.selected_documents)
+                    raw_candidates = [c for c in raw_candidates if c.get("source_file") in sel_set]
+
+            # Always retrieve document chunks directly for document-level actions to ensure sequential context
+            if intent in DOC_LEVEL_INTENTS:
+                db_chunks = self.index_manager.metadata_store.get_chunks_by_filenames(
+                    config.selected_documents if config.selected_documents else None, 
+                    max_chunks=50
+                )
+                if db_chunks:
+                    raw_candidates = db_chunks
+                    logger.info(f"Direct retrieval: loaded {len(raw_candidates)} chunks for document-level intent '{intent}'.")
+            elif (not raw_candidates or len(raw_candidates) < 2) and (mode != "Automatic"):
+                db_chunks = self.index_manager.metadata_store.get_chunks_by_filenames(
+                    config.selected_documents, 
+                    max_chunks=fetch_k
+                )
+                if db_chunks:
+                    raw_candidates = db_chunks
+                    logger.info(f"Retrieved {len(raw_candidates)} document chunks directly from MetadataStore for manual mode.")
         except Exception as e:
             msg = f"Inference retrieval execution failed: {str(e)}"
             logger.error(msg)

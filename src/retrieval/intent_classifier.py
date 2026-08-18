@@ -38,7 +38,7 @@ class IntentClassifier:
             logger.info("Detected COMPARISON intent.")
             return "COMPARISON"
             
-        # 2. Summarization Intent
+        # 2. Summarization & Key Points Intent
         summary_kws = [
             "summarize", "summary", "tl;dr", "tldr", "digest", "condense", 
             "synopsis", "shorten", "சுருக்கம்", "சுருக்கமாக", "சுருக்கி"
@@ -46,7 +46,47 @@ class IntentClassifier:
         if any(kw in clean_query for kw in summary_kws):
             logger.info("Detected SUMMARIZATION intent.")
             return "SUMMARIZATION"
-            
+
+        key_points_kws = ["key point", "key points", "highlights", "takeaways", "main points", "executive highlights"]
+        if any(kw in clean_query for kw in key_points_kws):
+            logger.info("Detected KEY_POINTS intent.")
+            return "KEY_POINTS"
+
+        quiz_kws = ["quiz", "comprehension quiz", "test questions", "quiz questions"]
+        if any(kw in clean_query for kw in quiz_kws):
+            logger.info("Detected QUIZ intent.")
+            return "QUIZ"
+
+        notes_kws = ["study notes", "notes", "revision notes", "lecture notes"]
+        if any(kw in clean_query for kw in notes_kws):
+            logger.info("Detected NOTES intent.")
+            return "NOTES"
+
+        action_item_kws = ["action item", "action items", "deliverables", "assigned tasks", "todos"]
+        if any(kw in clean_query for kw in action_item_kws):
+            logger.info("Detected ACTION_ITEMS intent.")
+            return "ACTION_ITEMS"
+
+        timeline_kws = ["timeline", "dates & events", "important dates", "chronological", "milestones", "deadlines"]
+        if any(kw in clean_query for kw in timeline_kws):
+            logger.info("Detected TIMELINE intent.")
+            return "TIMELINE"
+
+        people_kws = ["key people", "people", "stakeholders", "authors", "individuals"]
+        if any(kw in clean_query for kw in people_kws):
+            logger.info("Detected PEOPLE intent.")
+            return "PEOPLE"
+
+        org_kws = ["organization", "organizations", "companies", "institutions", "agencies"]
+        if any(kw in clean_query for kw in org_kws):
+            logger.info("Detected ORGANIZATIONS intent.")
+            return "ORGANIZATIONS"
+
+        contact_kws = ["contact details", "contact info", "phone numbers", "email addresses"]
+        if any(kw in clean_query for kw in contact_kws):
+            logger.info("Detected CONTACTS intent.")
+            return "CONTACTS"
+
         # 3. Overview Intent
         overview_kws = [
             "overview", "about this document", "what is this document", "main topic", 

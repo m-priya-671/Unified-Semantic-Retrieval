@@ -154,38 +154,66 @@ class RankingProcessor:
             })
 
         # Multi-document comparison handling
-        if is_comparison and len(target_entities) >= 2:
-            entity_buckets: Dict[str, List[Dict[str, Any]]] = {}
-            for item in scored_candidates:
-                rec = item["record"]
-                matched_ent = "Other"
-                owner_src = (rec.get("document_owner", "") + " " + rec.get("source_file", "") + " " + rec.get("chunk_text", "")).lower()
-                for ent in target_entities:
-                    if ent.lower() in owner_src:
-                        matched_ent = ent
-                        break
-                if matched_ent not in entity_buckets:
-                    entity_buckets[matched_ent] = []
-                entity_buckets[matched_ent].append(item)
+        if is_comparison:
+            if len(target_entities) >= 2:
+                entity_buckets: Dict[str, List[Dict[str, Any]]] = {}
+                for item in scored_candidates:
+                    rec = item["record"]
+                    matched_ent = "Other"
+                    owner_src = (rec.get("document_owner", "") + " " + rec.get("source_file", "") + " " + rec.get("chunk_text", "")).lower()
+                    for ent in target_entities:
+                        if ent.lower() in owner_src:
+                            matched_ent = ent
+                            break
+                    if matched_ent not in entity_buckets:
+                        entity_buckets[matched_ent] = []
+                    entity_buckets[matched_ent].append(item)
 
-            for k in entity_buckets:
-                entity_buckets[k].sort(key=lambda x: x["hybrid_score"], reverse=True)
+                for k in entity_buckets:
+                    entity_buckets[k].sort(key=lambda x: x["hybrid_score"], reverse=True)
 
-            balanced_candidates = []
-            max_len = max(len(b) for b in entity_buckets.values())
-            for i in range(max_len):
-                for ent in target_entities:
-                    if ent in entity_buckets and i < len(entity_buckets[ent]):
-                        balanced_candidates.append(entity_buckets[ent][i])
-                if "Other" in entity_buckets and i < len(entity_buckets["Other"]):
-                    balanced_candidates.append(entity_buckets["Other"][i])
-            scored_candidates = balanced_candidates
+                balanced_candidates = []
+                max_len = max(len(b) for b in entity_buckets.values()) if entity_buckets else 0
+                for i in range(max_len):
+                    for ent in target_entities:
+                        if ent in entity_buckets and i < len(entity_buckets[ent]):
+                            balanced_candidates.append(entity_buckets[ent][i])
+                    if "Other" in entity_buckets and i < len(entity_buckets["Other"]):
+                        balanced_candidates.append(entity_buckets["Other"][i])
+                scored_candidates = balanced_candidates
+            else:
+                # Group by source file to balance chunks across all selected/available files
+                file_buckets: Dict[str, List[Dict[str, Any]]] = {}
+                for item in scored_candidates:
+                    rec = item["record"]
+                    src_file = rec.get("source_file", "Unknown")
+                    if src_file not in file_buckets:
+                        file_buckets[src_file] = []
+                    file_buckets[src_file].append(item)
+
+                for k in file_buckets:
+                    file_buckets[k].sort(key=lambda x: x["hybrid_score"], reverse=True)
+
+                balanced_candidates = []
+                max_len = max(len(b) for b in file_buckets.values()) if file_buckets else 0
+                for i in range(max_len):
+                    for src_file in file_buckets:
+                        if i < len(file_buckets[src_file]):
+                            balanced_candidates.append(file_buckets[src_file][i])
+                scored_candidates = balanced_candidates
         else:
             scored_candidates.sort(key=lambda x: x["hybrid_score"], reverse=True)
 
+        DOC_ACTION_INTENTS = {
+            "SUMMARIZATION", "SUMMARY", "OVERVIEW", "KEY_POINTS", 
+            "QUIZ", "NOTES", "TIMELINE", "ACTION_ITEMS", "PEOPLE", 
+            "ORGANIZATIONS", "CONTACTS", "COMPARISON"
+        }
+        is_doc_action = intent in DOC_ACTION_INTENTS
+
         # Cross-Document Context Contamination Filtering
         chunks_removed_filtering = 0
-        if target_entities and len(target_entities) == 1 and not is_comparison:
+        if target_entities and len(target_entities) == 1 and not is_comparison and not is_doc_action:
             target_owner = target_entities[0].lower()
             
             # Find all document IDs or source files associated with the target entity
@@ -243,12 +271,13 @@ class RankingProcessor:
         is_summary_query = (intent in ["SUMMARIZATION", "OVERVIEW", "SUMMARY"]) or q_info.get("is_summary", False)
         noise_cutoff = 0.05 if is_summary_query else 0.15
 
-        if (best_emb < noise_cutoff and best_kw == 0.0) and threshold <= 0.70:
-            logger.warning(f"No semantically or lexically relevant chunks found (best emb: {best_emb:.4f}, best kw: {best_kw:.4f}).")
-            return [], duplicates_removed, True, chunks_removed_filtering
-        elif best_emb < 0.001 and best_kw == 0.0:
-            logger.warning(f"No semantically or lexically relevant chunks found (best emb: {best_emb:.4f}, best kw: {best_kw:.4f}).")
-            return [], duplicates_removed, True, chunks_removed_filtering
+        if not is_doc_action:
+            if (best_emb < noise_cutoff and best_kw == 0.0) and threshold <= 0.70:
+                logger.warning(f"No semantically or lexically relevant chunks found (best emb: {best_emb:.4f}, best kw: {best_kw:.4f}).")
+                return [], duplicates_removed, True, chunks_removed_filtering
+            elif best_emb < 0.001 and best_kw == 0.0:
+                logger.warning(f"No semantically or lexically relevant chunks found (best emb: {best_emb:.4f}, best kw: {best_kw:.4f}).")
+                return [], duplicates_removed, True, chunks_removed_filtering
 
         retrieved_chunks = []
         for item in scored_candidates:

@@ -1,6 +1,6 @@
 import time
 import uuid
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from src.retrieval.metadata import RetrievalResult
 from src.config.settings import (
     LLM_MODEL_NAME, 
@@ -33,13 +33,15 @@ class LLMManager:
     def generate_grounded_answer(
         self, 
         retrieval_result: RetrievalResult, 
-        conversation_id: str = "default_session"
+        conversation_id: str = "default_session",
+        recent_turns: Optional[List[Dict[str, Any]]] = None
     ) -> GroundedAnswer:
         """Processes the semantic search output and generates a grounded response.
         
         Args:
             retrieval_result: Output RetrievalResult dataclass from RetrievalManager.
             conversation_id: Unique chat session string.
+            recent_turns: Optional recent user/assistant turns for multi-turn conversational context.
             
         Returns:
             A GroundedAnswer dataclass payload.
@@ -47,11 +49,22 @@ class LLMManager:
         start_total = time.time()
         question_id = str(uuid.uuid4())
         timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        
+
+        # Formulate query: history is handled separately in prompt builder
+        query_text = retrieval_result.query
+
         # 1. No-Context & Unknown Entity Handling
         if not retrieval_result.success:
             logger.info(f"Skipping model inference: RetrievalResult reports failure ({retrieval_result.reason}).")
-            fallback_msg = retrieval_result.message if retrieval_result.message else "The uploaded document contains limited information related to your question, so a detailed answer cannot be generated from the available content."
+            
+            # Map specific state messages
+            if retrieval_result.reason == "NO_RELEVANT_CONTEXT":
+                fallback_msg = "No relevant information matching your query was found in the indexed documents. Please upload documents related to this topic."
+            elif retrieval_result.reason == "UNKNOWN_ENTITY":
+                fallback_msg = retrieval_result.message
+            else:
+                fallback_msg = f"Search halted: {retrieval_result.message}" if retrieval_result.message else "The uploaded document contains limited information related to your question, so a detailed answer cannot be generated from the available content."
+
             latency_metrics = {
                 "prompt_construction_time_ms": 0.0,
                 "inference_time_ms": 0.0,
@@ -165,13 +178,43 @@ class LLMManager:
         # 4. Prompt construction & context length check
         start_prompt = time.time()
         prompt, limited_context, chunks_used, pb_diag = PromptBuilder.build(
-            query=retrieval_result.query,
+            query=query_text,
             chunks=retrieval_result.retrieved_chunks,
+            recent_turns=recent_turns,
             max_context_chars=MAX_CONTEXT_CHARACTERS,
             return_diagnostics=True,
             intent=retrieval_result.intent
         )
         prompt_time = (time.time() - start_prompt) * 1000.0
+
+        # State machine check: if retrieval succeeded (returned chunks) but context builder failed to include any chunk
+        if retrieval_result.success and retrieval_result.retrieved_chunks and chunks_used == 0:
+            logger.warning("Generation discarded: retrieval succeeded, but context builder failed to fit any chunk in prompt budget.")
+            fallback_msg = "Retrieval succeeded, but the response context could not be constructed because it exceeded the prompt budget limits. Please shorten your query or conversation history."
+            latency_metrics = {
+                "prompt_construction_time_ms": prompt_time,
+                "inference_time_ms": 0.0,
+                "formatting_time_ms": 0.0,
+                "total_response_latency_ms": (time.time() - start_total) * 1000.0
+            }
+            pb_diag["pipeline_stage_reached"] = "CONTEXT_BUILDER_FAILED"
+            pb_diag["fallback_trigger_stage"] = "CONTEXT_BUILDER"
+            pb_diag["fallback_reason"] = "Exceeded context budget: all chunks trimmed"
+            pb_diag["final_decision"] = "FALLBACK: Context Build Failed"
+            pb_diag["ollama_error"] = "Grounded context building failed: all chunks trimmed"
+            
+            return GroundedAnswer(
+                success=False,
+                reason="CONTEXT_BUILD_FAILED",
+                message=fallback_msg,
+                answer=fallback_msg,
+                conversation_id=conversation_id,
+                question_id=question_id,
+                timestamp=timestamp,
+                prompt_version=PROMPT_VERSION,
+                latency_metrics=latency_metrics,
+                diagnostics=pb_diag
+            )
  
         # 5. Local Model Query Inference
         diagnostics = {

@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Dict
+from typing import Dict, List
 from src.config.settings import DEFAULT_TOP_K, DEFAULT_SIMILARITY_THRESHOLD, MAX_QUERY_LENGTH, RETRIEVAL_WEIGHTS
 
 @dataclass
@@ -11,3 +11,6 @@ class RetrievalConfig:
     duplicate_removal: bool = True
     retrieval_mode: str = "Automatic"
     weights: Dict[str, float] = field(default_factory=lambda: dict(RETRIEVAL_WEIGHTS))
+    selected_documents: List[str] = field(default_factory=list)
+    doc_scope: str = "All Documents"
+

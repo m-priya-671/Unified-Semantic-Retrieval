@@ -1,6 +1,6 @@
 import sqlite3
 import time
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Tuple, Optional
 from src.config.settings import DATABASE_PATH
 from src.utils.logger import logger
 
@@ -191,6 +191,32 @@ class MetadataStore:
                 return results
         except Exception as e:
             logger.error(f"Error fetching bulk metadata: {str(e)}")
+
+    def get_chunks_by_filenames(self, filenames: Optional[List[str]] = None, max_chunks: int = 20) -> List[Dict[str, Any]]:
+        """Retrieves document chunks directly from SQLite for document-level actions without instruction query matching."""
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                if filenames and len(filenames) > 0:
+                    placeholders = ",".join("?" for _ in filenames)
+                    query = f"SELECT * FROM vector_metadata WHERE source_file IN ({placeholders}) ORDER BY faiss_id ASC LIMIT ?"
+                    params = tuple(filenames) + (max_chunks,)
+                else:
+                    query = "SELECT * FROM vector_metadata ORDER BY faiss_id ASC LIMIT ?"
+                    params = (max_chunks,)
+                cursor.execute(query, params)
+                rows = cursor.fetchall()
+                results = []
+                for row in rows:
+                    item = dict(row)
+                    if "similarity_score" not in item:
+                        item["similarity_score"] = 0.90
+                    results.append(item)
+                return results
+        except Exception as e:
+            logger.error(f"Error fetching chunks for filenames {filenames}: {str(e)}")
+            return []
             
     def check_entity_exists(self, entity_name: str) -> bool:
         """Checks if a named entity exists across document owners, filenames, entities, or chunk texts in SQLite."""
@@ -301,6 +327,24 @@ class MetadataStore:
                 return [dict(row) for row in cursor.fetchall()]
         except Exception as e:
             logger.error(f"Failed to fetch neighboring chunks: {str(e)}")
+            return []
+
+    def search_chunks_by_keyword(self, keyword: str, limit: int = 15) -> List[Dict[str, Any]]:
+        """Searches document chunk texts for a specific keyword in SQLite."""
+        try:
+            pattern = f"%{keyword.strip().lower()}%"
+            with sqlite3.connect(self.db_path) as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT faiss_id, chunk_id, document_id, source_file, source_reference, chunk_text, document_owner, entities_detected
+                    FROM vector_metadata
+                    WHERE LOWER(chunk_text) LIKE ?
+                    LIMIT ?
+                """, (pattern, limit))
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            logger.error(f"Error searching chunks by keyword: {str(e)}")
             return []
 
     def get_all_documents(self) -> List[Dict[str, Any]]:

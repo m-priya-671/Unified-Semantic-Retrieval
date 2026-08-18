@@ -23,6 +23,8 @@ data/uploads/*
 # Databases
 data/database/*
 !data/database/.gitkeep
+data/*.db
+*.db
 
 # Vector indices
 data/indices/*

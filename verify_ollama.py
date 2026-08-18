@@ -209,7 +209,7 @@ class TestOllamaClient(unittest.TestCase):
         self.assertEqual(diag["gpu_oom_detected"], "Yes")
         self.assertEqual(diag["retry_performed"], "Yes")
         self.assertEqual(diag["runtime_profile"], "LOW_MEMORY")
-        self.assertEqual(diag["context_limit"], 512)
+        self.assertEqual(diag["context_limit"], 1024)
 
     @patch("requests.post")
     def test_gpu_oom_double_failure_friendly_message(self, mock_post):
@@ -222,7 +222,10 @@ class TestOllamaClient(unittest.TestCase):
         mock_fail2.status_code = 500
         mock_fail2.json.return_value = {"error": "cudaMalloc failed: out of memory"}
         
-        mock_post.side_effect = [mock_fail1, mock_fail2]
+        mock_fail3 = MagicMock()
+        mock_fail3.status_code = 500
+        mock_fail3.json.return_value = {"error": "CPU fallback memory allocation failed"}
+        mock_post.side_effect = [mock_fail1, mock_fail2, mock_fail3]
         
         with self.assertRaises(RuntimeError) as ctx:
             self.client.generate("phi3:mini", "Double OOM trigger query")
@@ -236,11 +239,11 @@ class TestOllamaClient(unittest.TestCase):
         self.assertIn("BALANCED", OLLAMA_PROFILES)
         self.assertIn("QUALITY", OLLAMA_PROFILES)
         
-        self.assertEqual(OLLAMA_PROFILES["LOW_MEMORY"]["num_ctx"], 512)
+        self.assertEqual(OLLAMA_PROFILES["LOW_MEMORY"]["num_ctx"], 1024)
         self.assertEqual(OLLAMA_PROFILES["LOW_MEMORY"]["num_predict"], 200)
-        self.assertEqual(OLLAMA_PROFILES["BALANCED"]["num_ctx"], 1024)
+        self.assertEqual(OLLAMA_PROFILES["BALANCED"]["num_ctx"], 4096)
         self.assertEqual(OLLAMA_PROFILES["BALANCED"]["num_predict"], 300)
-        self.assertEqual(OLLAMA_PROFILES["QUALITY"]["num_ctx"], 2048)
+        self.assertEqual(OLLAMA_PROFILES["QUALITY"]["num_ctx"], 8192)
         self.assertEqual(OLLAMA_PROFILES["QUALITY"]["num_predict"], 500)
 
     @patch("requests.post")
