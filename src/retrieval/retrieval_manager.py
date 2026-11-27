@@ -57,6 +57,7 @@ class RetrievalManager:
         
         # Pronoun resolution: inherit target entities from recent history if query contains pronouns
         target_entities = query_info.get("target_entities", [])
+        target_sections = query_info.get("target_sections", [])
         if recent_turns and not target_entities:
             import re
             pronouns = {"he", "his", "him", "she", "her", "hers", "they", "their", "them", "individual", "person"}
@@ -220,6 +221,12 @@ class RetrievalManager:
 
         # 6. Search Retrieval Engine (fetch wider candidate pool for hybrid reranking)
         try:
+            latencies = {
+                "query_embedding_time_ms": 0.0,
+                "faiss_search_time_ms": 0.0,
+                "metadata_lookup_time_ms": 0.0,
+                "context_assembly_time_ms": 0.0
+            }
             fetch_k = max(config.top_k * 3, 15)
             is_broad_entity_lookup = (intent == "ENTITY_LOOKUP" and not target_sections)
             

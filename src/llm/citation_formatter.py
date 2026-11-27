@@ -1,3 +1,4 @@
+from altair import Dict
 import re
 from typing import List, Tuple
 from src.retrieval.metadata import RetrievalChunk

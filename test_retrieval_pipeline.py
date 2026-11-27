@@ -216,6 +216,20 @@ class TestRetrievalPipeline(unittest.TestCase):
             max_context_chars=4000
         )
         self.assertEqual(diag["remaining_budget"], 4000 - len(prompt))
+    def test_non_owner_keywords_do_not_trigger_contamination_filter(self):
+        """Verifies that queries with non-owner capitalized keywords (e.g. Docker, Python) do not filter out other documents."""
+        query_info = QueryParser.parse("What is the Docker configuration?")
+        # target_entities will contain ["Docker"]
+        ranked, _, _, filtered_count = RankingProcessor.process(
+            results=self.raw_results,
+            threshold=0.55,
+            duplicate_removal=True,
+            query_info=query_info
+        )
+        owners = {c.document_owner for c in ranked}
+        self.assertIn("Rupesh", owners)
+        self.assertIn("Priyadharshini", owners)
+        self.assertEqual(filtered_count, 0)
 
 if __name__ == "__main__":
     unittest.main()

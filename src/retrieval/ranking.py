@@ -216,45 +216,74 @@ class RankingProcessor:
         if target_entities and len(target_entities) == 1 and not is_comparison and not is_doc_action:
             target_owner = target_entities[0].lower()
             
-            # Find all document IDs or source files associated with the target entity
-            target_doc_ids = set()
+            # Get valid owners present in the candidates
+            valid_owners = set()
             for cand in scored_candidates:
-                rec = cand["record"]
-                doc_owner = rec.get("document_owner", "Unknown").lower()
-                src_file = rec.get("source_file", "").lower()
-                chunk_text_lower = rec.get("chunk_text", "").lower()
-                doc_id = rec.get("document_id", "")
+                owner = cand["record"].get("document_owner")
+                if owner and owner.lower() not in ("unknown", "unknown owner", "none", ""):
+                    valid_owners.add(owner.lower())
+            
+            # Only trigger filter if the target entity matches a document owner (exact or substring/superstring match)
+            is_owner_query = False
+            for owner in valid_owners:
+                if target_owner in owner or owner in target_owner:
+                    is_owner_query = True
+                    break
+            
+            if is_owner_query:
+                # Find all document IDs or source files associated with the target entity
+                target_doc_ids = set()
+                for cand in scored_candidates:
+                    rec = cand["record"]
+                    doc_owner = rec.get("document_owner", "Unknown").lower()
+                    src_file = rec.get("source_file", "").lower()
+                    chunk_text_lower = rec.get("chunk_text", "").lower()
+                    doc_id = rec.get("document_id", "")
 
-                if (target_owner in doc_owner) or (target_owner in src_file) or (target_owner in chunk_text_lower):
-                    if doc_id:
-                        target_doc_ids.add(doc_id)
-                    if src_file:
-                        target_doc_ids.add(src_file)
+                    # Check if document belongs to target owner
+                    is_matching_owner = False
+                    if doc_owner not in ("unknown", "unknown owner", ""):
+                        if target_owner in doc_owner or doc_owner in target_owner:
+                            is_matching_owner = True
+                    else:
+                        if (target_owner in src_file) or (target_owner in chunk_text_lower):
+                            is_matching_owner = True
 
-            filtered_candidates = []
-            for cand in scored_candidates:
-                rec = cand["record"]
-                doc_owner = rec.get("document_owner", "Unknown").lower()
-                src_file = rec.get("source_file", "").lower()
-                doc_id = rec.get("document_id", "")
-                chunk_text_lower = rec.get("chunk_text", "").lower()
+                    if is_matching_owner:
+                        if doc_id:
+                            target_doc_ids.add(doc_id)
+                        if src_file:
+                            target_doc_ids.add(src_file)
 
-                is_target_doc = (
-                    (doc_id and doc_id in target_doc_ids) or 
-                    (src_file and src_file in target_doc_ids) or 
-                    (target_owner in doc_owner) or 
-                    (target_owner in src_file) or 
-                    (target_owner in chunk_text_lower)
-                )
-                if is_target_doc:
-                    filtered_candidates.append(cand)
-                else:
-                    chunks_removed_filtering += 1
-                    logger.info(
-                        f"Cross-document contamination filter removed chunk '{rec.get('chunk_id')}' "
-                        f"from owner '{rec.get('document_owner')}' for query targeting '{target_entities[0]}'."
-                    )
-            scored_candidates = filtered_candidates
+                filtered_candidates = []
+                for cand in scored_candidates:
+                    rec = cand["record"]
+                    doc_owner = rec.get("document_owner", "Unknown").lower()
+                    src_file = rec.get("source_file", "").lower()
+                    doc_id = rec.get("document_id", "")
+                    chunk_text_lower = rec.get("chunk_text", "").lower()
+
+                    is_target_doc = False
+                    if doc_id and doc_id in target_doc_ids:
+                        is_target_doc = True
+                    elif src_file and src_file in target_doc_ids:
+                        is_target_doc = True
+                    elif doc_owner not in ("unknown", "unknown owner", ""):
+                        if target_owner in doc_owner or doc_owner in target_owner:
+                            is_target_doc = True
+                    else:
+                        if (target_owner in src_file) or (target_owner in chunk_text_lower):
+                            is_target_doc = True
+
+                    if is_target_doc:
+                        filtered_candidates.append(cand)
+                    else:
+                        chunks_removed_filtering += 1
+                        logger.info(
+                            f"Cross-document contamination filter removed chunk '{rec.get('chunk_id')}' "
+                            f"from owner '{rec.get('document_owner')}' for query targeting '{target_entities[0]}'."
+                        )
+                scored_candidates = filtered_candidates
 
         # Section Relevance Post-Sorting: Prioritize section-matching chunks
         if target_sections and not is_comparison:
